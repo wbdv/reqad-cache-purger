@@ -55,6 +55,15 @@ function ngxcp_settings_sanitize( $input ) {
 
     $out['warmer_enabled']  = ! empty( $input['warmer_enabled'] );
     $out['purge_sslverify'] = ! empty( $input['purge_sslverify'] );
+    $out['purge_all_on_publish'] = ! empty( $input['purge_all_on_publish'] );
+
+    foreach ( array( 'opt_delay_js', 'opt_defer_js', 'opt_local_fonts', 'opt_no_emojis', 'opt_no_embeds', 'opt_no_dashicons', 'opt_no_jquery_migrate' ) as $key ) {
+        $out[ $key ] = ! empty( $input[ $key ] );
+    }
+    foreach ( array( 'opt_delay_js_exclude', 'opt_defer_js_exclude' ) as $key ) {
+        $lines       = isset( $input[ $key ] ) ? ngxcp_opt_lines( sanitize_textarea_field( (string) $input[ $key ] ) ) : array();
+        $out[ $key ] = implode( "\n", array_slice( array_unique( $lines ), 0, 100 ) );
+    }
 
     $max = isset( $input['warm_max_urls'] ) ? (int) $input['warm_max_urls'] : 15;
     $out['warm_max_urls'] = min( 200, max( 1, $max ) );
@@ -86,6 +95,32 @@ function ngxcp_settings_assets( $hook ) {
     }
     // Replace WordPress's "Thank you for creating with WordPress." on this page.
     add_filter( 'admin_footer_text', 'ngxcp_settings_footer_text' );
+    // Line up each row's label with the first line of its content: core
+    // centres the content cell vertically and gives it a different line
+    // height, so text rows sit a few pixels below their label.
+    wp_register_style( 'ngxcp-settings', false, array(), NGXCP_VERSION );
+    wp_enqueue_style( 'ngxcp-settings' );
+    wp_add_inline_style(
+        'ngxcp-settings',
+        '.ngxcp-settings .form-table th,.ngxcp-settings .form-table td{vertical-align:top;line-height:1.5}'
+        . '.ngxcp-settings .form-table th{padding-top:19px}'
+        . '.ngxcp-settings .form-table td>p:first-child,.ngxcp-settings .form-table td>label:first-child{display:block;margin-top:4px}'
+        . '.ngxcp-settings .ngxcp-box{padding:10px 25px;background:#fff;border-top:6px solid #def}'
+        . '.ngxcp-settings .ngxcp-box h2{font-size:22px}'
+        . '.ngxcp-settings .form-table th{font-size:15px}'
+        . '.ngxcp-settings .form-table td>label{font-size:15px;color:#000}'
+        . '.ngxcp-settings .form-table p.description{max-width:70rem}'
+        . '.ngxcp-settings .ngxcp-ok{color:#008a20;font-weight:600}'
+        . '.ngxcp-settings .ngxcp-err{color:#d63638;font-weight:600}'
+        . '.ngxcp-settings p.ngxcp-ok{margin:4px 0 0}'
+        // Self-test: button in the label column, result in the content
+        // column (th 200px + 10px padding, td 10px padding), first line
+        // level with the button text, a long message wrapping under itself.
+        . '.ngxcp-settings .ngxcp-test-row{display:flex;align-items:flex-start;margin:16px 0 4px}'
+        . '.ngxcp-settings .ngxcp-test-button{flex:0 0 220px}'
+        . '#ngxcp-cache-test-result{flex:1;max-width:70em;padding-top:4px;font-size:14px;line-height:1.5}'
+        . '#ngxcp-cache-test-result>span{display:flex;gap:6px}'
+    );
     wp_enqueue_script(
         'ngxcp-settings',
         plugins_url( 'settings.js', __FILE__ ),
@@ -100,6 +135,7 @@ function ngxcp_settings_assets( $hook ) {
             'ajax_url'   => admin_url( 'admin-ajax.php' ),
             'test_nonce' => wp_create_nonce( 'ngxcp_cache_test' ),
             'cron_nonce' => wp_create_nonce( 'ngxcp_cron_setup' ),
+            'pll_nonce'  => wp_create_nonce( 'ngxcp_pll_cookie' ),
             'testing'    => __( 'Testing…', 'reqad-cache-purger' ),
             'working'    => __( 'Working…', 'reqad-cache-purger' ),
         )
@@ -128,7 +164,13 @@ function ngxcp_settings_footer_text( $text ) {
         $star
     );
 
-    return '<div style="padding-left:15px;">' . $line . '</div>';
+    $version = sprintf(
+        /* translators: %s: plugin version number */
+        esc_html__( 'Reqad Cache Purger %s', 'reqad-cache-purger' ),
+        esc_html( NGXCP_VERSION )
+    );
+
+    return '<div style="padding-left:15px;"><strong>' . $version . '</strong> &middot; ' . $line . '</div>';
 }
 
 /**
@@ -183,8 +225,11 @@ function ngxcp_account_home() {
  *
  * 1. cPanel / CloudLinux: the MultiPHP handler in the nearest .htaccess,
  *    walking up from ABSPATH to the account home (the handler is inherited).
+ *    Only when that binary is really there: a site moved from cPanel to
+ *    another panel often keeps the handler lines in its .htaccess.
  * 2. Otherwise the CLI binary next to the running php-fpm, e.g.
  *    /opt/remi/php83/root/usr/sbin/php-fpm -> /opt/remi/php83/root/usr/bin/php.
+ * 3. cPanel with no handler line, or a Remi build of the running version.
  *
  * @return string Absolute path to php, or '' to fall back to plain `wp`.
  */
@@ -196,10 +241,18 @@ function ngxcp_cli_php_binary() {
         if ( @is_readable( $htaccess ) ) {
             $conf = (string) @file_get_contents( $htaccess );
             if ( preg_match( '/^\s*AddHandler\s+application\/x-httpd-ea-php(\d+)\b/mi', $conf, $m ) ) {
-                return '/opt/cpanel/ea-php' . $m[1] . '/root/usr/bin/php';
+                $cli = '/opt/cpanel/ea-php' . $m[1] . '/root/usr/bin/php';
+                if ( ngxcp_php_binary_usable( $cli, '/opt/cpanel' ) ) {
+                    return $cli;
+                }
+                break;
             }
             if ( preg_match( '/^\s*AddHandler\s+application\/x-httpd-alt-php(\d+)\b/mi', $conf, $m ) ) {
-                return '/opt/alt/php' . $m[1] . '/usr/bin/php';
+                $cli = '/opt/alt/php' . $m[1] . '/usr/bin/php';
+                if ( ngxcp_php_binary_usable( $cli, '/opt/alt' ) ) {
+                    return $cli;
+                }
+                break;
             }
         }
         if ( '' === $home || $dir === $home ) {
@@ -210,18 +263,51 @@ function ngxcp_cli_php_binary() {
 
     if ( defined( 'PHP_BINARY' ) && preg_match( '#^(.*)/sbin/php-fpm[\d.]*$#', PHP_BINARY, $m ) ) {
         $cli = $m[1] . '/bin/php';
-        if ( @is_executable( $cli ) ) {
+        if ( @is_executable( $cli ) || '' !== (string) ini_get( 'open_basedir' ) ) {
             return $cli;
         }
     }
 
+    $ver = PHP_MAJOR_VERSION . PHP_MINOR_VERSION;
+
     // cPanel with no handler line: the site inherits the server default,
     // which is the version PHP is running under right now.
     if ( @is_dir( '/opt/cpanel' ) ) {
-        return '/opt/cpanel/ea-php' . PHP_MAJOR_VERSION . PHP_MINOR_VERSION . '/root/usr/bin/php';
+        return '/opt/cpanel/ea-php' . $ver . '/root/usr/bin/php';
+    }
+
+    // Remi software collections (Reqad and other EL panels), e.g. mod_php.
+    $cli = '/opt/remi/php' . $ver . '/root/usr/bin/php';
+    if ( @is_executable( $cli ) ) {
+        return $cli;
     }
 
     return '';
+}
+
+/**
+ * Can the cron line use this PHP binary?
+ *
+ * Yes when it is executable, no when the panel's folder is there without it.
+ * When open_basedir hides both, the running PHP tells which panel this is
+ * (php-fpm under /opt/cpanel or /opt/alt); with no answer from it (mod_php),
+ * believe the handler line as before.
+ *
+ * @param string $cli  Binary path.
+ * @param string $root The panel's PHP folder (/opt/cpanel, /opt/alt).
+ * @return bool
+ */
+function ngxcp_php_binary_usable( $cli, $root ) {
+    if ( @is_executable( $cli ) ) {
+        return true;
+    }
+    if ( @is_dir( $root ) || '' === (string) ini_get( 'open_basedir' ) ) {
+        return false;
+    }
+    if ( defined( 'PHP_BINARY' ) && '' !== PHP_BINARY ) {
+        return 0 === strpos( PHP_BINARY, $root . '/' );
+    }
+    return true;
 }
 
 /**
@@ -260,6 +346,61 @@ function ngxcp_write_disable_wp_cron() {
         return array( 'ok' => true, 'message' => __( 'DISABLE_WP_CRON is already set.', 'reqad-cache-purger' ) );
     }
 
+    $result = ngxcp_write_wp_config_define( 'DISABLE_WP_CRON', 'true' );
+    if ( $result['ok'] ) {
+        $result['message'] = __( 'Added DISABLE_WP_CRON to wp-config.php. Now add the system cron line below.', 'reqad-cache-purger' );
+    }
+    return $result;
+}
+
+/**
+ * Is Polylang (free or Pro) active?
+ *
+ * @return bool
+ */
+function ngxcp_polylang_active() {
+    return defined( 'POLYLANG_VERSION' );
+}
+
+/**
+ * Is Polylang's language cookie turned off (PLL_COOKIE false)?
+ *
+ * Polylang defines PLL_COOKIE as 'pll_language' itself when wp-config.php
+ * does not, so only an explicit false counts.
+ *
+ * @return bool
+ */
+function ngxcp_pll_cookie_disabled() {
+    return defined( 'PLL_COOKIE' ) && false === PLL_COOKIE;
+}
+
+/**
+ * Try to add `define( 'PLL_COOKIE', false );` to wp-config.php.
+ *
+ * @return array { 'ok' => bool, 'message' => string }
+ */
+function ngxcp_write_pll_cookie_off() {
+    if ( ngxcp_pll_cookie_disabled() ) {
+        return array( 'ok' => true, 'message' => __( 'PLL_COOKIE is already set to false.', 'reqad-cache-purger' ) );
+    }
+
+    $result = ngxcp_write_wp_config_define( 'PLL_COOKIE', 'false' );
+    if ( $result['ok'] ) {
+        $result['message'] = __( 'Added PLL_COOKIE to wp-config.php: Polylang no longer sets its cookie. Run the cache self-test to check.', 'reqad-cache-purger' );
+    }
+    return $result;
+}
+
+/**
+ * Add `define( '<name>', <value> );` right after the opening PHP tag of
+ * wp-config.php. Refuses when the file already mentions the constant, so a
+ * hand-made define is never doubled or contradicted.
+ *
+ * @param string $name  Constant name.
+ * @param string $value PHP literal for the value, e.g. 'true' or 'false'.
+ * @return array { 'ok' => bool, 'message' => string }
+ */
+function ngxcp_write_wp_config_define( $name, $value ) {
     $file = ngxcp_locate_wp_config();
     if ( ! $file ) {
         return array( 'ok' => false, 'message' => __( 'Could not locate wp-config.php.', 'reqad-cache-purger' ) );
@@ -283,11 +424,15 @@ function ngxcp_write_disable_wp_cron() {
     if ( false === $contents ) {
         return array( 'ok' => false, 'message' => __( 'Could not read wp-config.php.', 'reqad-cache-purger' ) );
     }
-    if ( false !== strpos( $contents, 'DISABLE_WP_CRON' ) ) {
-        return array( 'ok' => false, 'message' => __( 'wp-config.php already mentions DISABLE_WP_CRON; edit it by hand to avoid a conflict.', 'reqad-cache-purger' ) );
+    if ( false !== strpos( $contents, $name ) ) {
+        return array(
+            'ok'      => false,
+            /* translators: %s: constant name, e.g. DISABLE_WP_CRON */
+            'message' => sprintf( __( 'wp-config.php already mentions %s; edit it by hand to avoid a conflict.', 'reqad-cache-purger' ), $name ),
+        );
     }
 
-    $line = "define( 'DISABLE_WP_CRON', true ); // Added by Nginx Cache Purger\n";
+    $line = "define( '" . $name . "', " . $value . " ); // Added by Reqad Cache Purger\n";
 
     // Insert right after the opening PHP tag, like WP_CACHE-writing plugins do.
     $new = preg_replace( '/^<\?php\s*\n/', "<?php\n" . $line, $contents, 1, $count );
@@ -306,7 +451,7 @@ function ngxcp_write_disable_wp_cron() {
         opcache_invalidate( $file, true );
     }
 
-    return array( 'ok' => true, 'message' => __( 'Added DISABLE_WP_CRON to wp-config.php. Now add the system cron line below.', 'reqad-cache-purger' ) );
+    return array( 'ok' => true, 'message' => '' );
 }
 
 /**
@@ -324,6 +469,22 @@ function ngxcp_ajax_cron_setup() {
     wp_send_json_error( array( 'message' => $result['message'] ) );
 }
 add_action( 'wp_ajax_ngxcp_cron_setup', 'ngxcp_ajax_cron_setup' );
+
+/**
+ * AJAX: add PLL_COOKIE false to wp-config.php.
+ */
+function ngxcp_ajax_pll_cookie() {
+    check_ajax_referer( 'ngxcp_pll_cookie', 'nonce' );
+    if ( ! current_user_can( 'manage_options' ) ) {
+        wp_send_json_error( array( 'message' => __( 'Permission denied.', 'reqad-cache-purger' ) ) );
+    }
+    $result = ngxcp_write_pll_cookie_off();
+    if ( $result['ok'] ) {
+        wp_send_json_success( array( 'message' => $result['message'] ) );
+    }
+    wp_send_json_error( array( 'message' => $result['message'] ) );
+}
+add_action( 'wp_ajax_ngxcp_pll_cookie', 'ngxcp_ajax_pll_cookie' );
 
 /**
  * AJAX: cache self-test. Fetch the home page twice through the endpoint and
@@ -381,6 +542,9 @@ function ngxcp_ajax_cache_test() {
             __( 'The page sets cookies for visitors who are not logged in: %s. Nginx never caches a page that sets a cookie, so every visit goes to PHP. Turn the cookies off in that plugin\'s settings (many have a "no cookies" or "store in the database" option), or deactivate it.', 'reqad-cache-purger' ),
             ngxcp_describe_cookies( $set_cookies )
         );
+        if ( ngxcp_polylang_active() && defined( 'PLL_COOKIE' ) && in_array( PLL_COOKIE, $set_cookies, true ) ) {
+            $cookie_note .= ' ' . __( 'For Polylang, use the Polylang section above.', 'reqad-cache-purger' );
+        }
     }
     if ( $vary_cookie ) {
         $cookie_note .= ' ' . __( 'The page also sends "Vary: Cookie": nginx then keeps a separate copy for every set of cookies, so real visitors (analytics and consent cookies) almost never get a cached page. This header usually comes from another page cache plugin; deactivate it.', 'reqad-cache-purger' );
@@ -461,12 +625,12 @@ function ngxcp_settings_render() {
     $cron_ok       = $last_run && ( time() - $last_run <= 180 );
     $cron_cmds     = ngxcp_cron_commands();
     ?>
-    <div class="wrap">
+    <div class="wrap ngxcp-settings">
         <h1><?php esc_html_e( 'Reqad Cache Purger for Nginx', 'reqad-cache-purger' ); ?></h1>
         <?php ngxcp_render_conflict_notice(); ?>
-	<div class="ngxcp-notice notice notice-success" style="padding:5px 15px;background:#FFF;border:2px solid #32669d;margin-bottom:5px;">
-        <img src="<?php echo esc_url( NGXCP_URL . 'images/reqad-logo.svg' ); ?>" alt="Reqad" style="float:right;height:44px;margin:6px 4px 6px 20px;" />
-        <p style="font-size:14px;max-width:70em;"><strong><?php esc_html_e( 'Requirements:', 'reqad-cache-purger' ); ?></strong> <?php
+	<div class="ngxcp-notice notice" style="padding:10px 20px;background:#FFF;border:0;margin-bottom:5px;">
+        <img src="<?php echo esc_url( NGXCP_URL . 'images/reqad-logo.svg' ); ?>" alt="Reqad" width="80" height="30" style="float:right;width:80px;height:30px;margin:8px 0 8px 40px;" />
+        <p style="font-size:16px;"><strong><?php esc_html_e( 'Requirements:', 'reqad-cache-purger' ); ?></strong> <?php
         printf(
             /* translators: 1: link to the setup guide on GitHub, 2: link to reqad.com */
             esc_html__( 'this plugin does not cache anything itself - it needs nginx with FastCGI caching and the ngx_cache_purge module compiled in (%1$s). It is the cache companion for %2$s, the open-source hosting control panel, which ships nginx already built with that module, so there is nothing to compile. It works exactly the same on any server that has nginx and the module.', 'reqad-cache-purger' ),
@@ -478,9 +642,81 @@ function ngxcp_settings_render() {
 	
 	<br/>
 
-	<div style="padding:15px;background:#FFF;border-top:6px solid #DEF">
+	<div class="ngxcp-box">
         <form method="post" action="options.php">
             <?php settings_fields( 'ngxcp_settings_group' ); ?>
+
+            <h2><?php esc_html_e( 'Purging', 'reqad-cache-purger' ); ?></h2>
+            <table class="form-table" role="presentation">
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'New or removed content', 'reqad-cache-purger' ); ?></th>
+                    <td>
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[purge_all_on_publish]" value="1" <?php checked( $o['purge_all_on_publish'] ); ?> />
+                            <?php esc_html_e( 'Purge the whole cache when a post, page, project or product is published, unpublished, trashed or moved to other categories or tags.', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <p class="description"><?php esc_html_e( 'Keeps lists of posts and products up to date on every page - uncheck it only if you publish many times a day.', 'reqad-cache-purger' ); ?></p>
+                    </td>
+                </tr>
+            </table>
+
+            <h2><?php esc_html_e( 'Page optimization', 'reqad-cache-purger' ); ?></h2>
+            <p class="description"><?php esc_html_e( 'Applies to visitors only: logged-in users see pages unchanged, so check in a private window. Saving a change here purges the cache.', 'reqad-cache-purger' ); ?></p>
+            <table class="form-table" role="presentation">
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Delay JavaScript', 'reqad-cache-purger' ); ?></th>
+                    <td>
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_delay_js]" value="1" <?php checked( $o['opt_delay_js'] ); ?> />
+                            <?php esc_html_e( 'Run scripts only after the visitor scrolls, taps or moves the mouse.', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <p class="description"><?php esc_html_e( 'The biggest speed gain. If something on the first screen (a slider, an animation, a menu) waits for the mouse, add its script below.', 'reqad-cache-purger' ); ?></p>
+                        <p><textarea name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_delay_js_exclude]" rows="3" class="large-text code" placeholder="<?php esc_attr_e( 'Do not delay: one per line, part of the file name or code, e.g. revslider', 'reqad-cache-purger' ); ?>"><?php echo esc_textarea( $o['opt_delay_js_exclude'] ); ?></textarea></p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Defer JavaScript', 'reqad-cache-purger' ); ?></th>
+                    <td>
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_defer_js]" value="1" <?php checked( $o['opt_defer_js'] ); ?> />
+                            <?php esc_html_e( 'Load scripts without holding up the page.', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <p class="description"><?php esc_html_e( 'With Delay on, this applies to the scripts kept out of the delay.', 'reqad-cache-purger' ); ?></p>
+                        <p><textarea name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_defer_js_exclude]" rows="3" class="large-text code" placeholder="<?php esc_attr_e( 'Do not defer: one per line, part of the file name or code', 'reqad-cache-purger' ); ?>"><?php echo esc_textarea( $o['opt_defer_js_exclude'] ); ?></textarea></p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Google Fonts', 'reqad-cache-purger' ); ?></th>
+                    <td>
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_local_fonts]" value="1" <?php checked( $o['opt_local_fonts'] ); ?> />
+                            <?php esc_html_e( 'Serve Google Fonts from this site.', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <p class="description"><?php esc_html_e( 'Faster, and visitors\' browsers no longer contact Google. The fonts are downloaded in the background; pages switch to them a minute later.', 'reqad-cache-purger' ); ?></p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Remove', 'reqad-cache-purger' ); ?></th>
+                    <td>
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_no_emojis]" value="1" <?php checked( $o['opt_no_emojis'] ); ?> />
+                            <?php esc_html_e( 'Emoji script (browsers show emoji themselves)', 'reqad-cache-purger' ); ?>
+                        </label><br />
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_no_embeds]" value="1" <?php checked( $o['opt_no_embeds'] ); ?> />
+                            <?php esc_html_e( 'Embed script (YouTube and other embeds keep working)', 'reqad-cache-purger' ); ?>
+                        </label><br />
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_no_dashicons]" value="1" <?php checked( $o['opt_no_dashicons'] ); ?> />
+                            <?php esc_html_e( 'Dashicons for visitors (only if the theme does not use them)', 'reqad-cache-purger' ); ?>
+                        </label><br />
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_no_jquery_migrate]" value="1" <?php checked( $o['opt_no_jquery_migrate'] ); ?> />
+                            <?php esc_html_e( 'jQuery Migrate (only with up-to-date themes and plugins)', 'reqad-cache-purger' ); ?>
+                        </label>
+                    </td>
+                </tr>
+            </table>
 
             <h2><?php esc_html_e( 'Cache warming', 'reqad-cache-purger' ); ?></h2>
             <table class="form-table" role="presentation">
@@ -548,15 +784,15 @@ function ngxcp_settings_render() {
 
         <hr />
 
-	<div style="padding:15px;background:#FFF;border-top:6px solid #DEF;">
+	<div class="ngxcp-box">
         <h2><?php esc_html_e( 'WP-Cron', 'reqad-cache-purger' ); ?></h2>
         <table class="form-table" role="presentation">
             <tr>
                 <th scope="row"><?php esc_html_e( 'Status', 'reqad-cache-purger' ); ?></th>
                 <td>
                     <?php if ( $cron_disabled ) : ?>
-                        <p style="display:inline-block;margin-top:0;padding:8px 12px;border:1px solid #008a20;border-radius:3px;background:#ecf7ed;color:#0a5c22;">
-                            <span style="color:#008a20;">&#10003;</span> <?php esc_html_e( 'DISABLE_WP_CRON is set - WordPress relies on your system cron.', 'reqad-cache-purger' ); ?>
+                        <p class="ngxcp-ok">
+                            &#10003; <?php esc_html_e( 'DISABLE_WP_CRON is set - WordPress relies on your system cron.', 'reqad-cache-purger' ); ?>
                         </p>
                     <?php else : ?>
                         <p><?php esc_html_e( 'WP-Cron runs on page visits. On a quiet site that means warming lags. For reliable warming, set DISABLE_WP_CRON and add a real cron job.', 'reqad-cache-purger' ); ?></p>
@@ -567,8 +803,8 @@ function ngxcp_settings_render() {
                     <?php endif; ?>
 
                     <?php if ( $cron_ok ) : ?>
-                        <p style="display:inline-block;padding:8px 12px;border:1px solid #008a20;border-radius:3px;background:#ecf7ed;color:#0a5c22;">
-                            <span style="color:#008a20;">&#10003;</span>
+                        <p class="ngxcp-ok">
+                            &#10003;
                             <?php
                             echo esc_html(
                                 sprintf(
@@ -604,15 +840,48 @@ function ngxcp_settings_render() {
         </table>
 	</div>
 
+        <?php if ( ngxcp_polylang_active() ) : ?>
         <hr />
 
-	<div style="padding:15px;background:#FFF;border-top:6px solid #DEF;">
+	<div class="ngxcp-box">
+        <h2><?php esc_html_e( 'Polylang', 'reqad-cache-purger' ); ?></h2>
+        <table class="form-table" role="presentation">
+            <tr>
+                <th scope="row"><?php esc_html_e( 'Language cookie', 'reqad-cache-purger' ); ?></th>
+                <td>
+                    <?php if ( ngxcp_pll_cookie_disabled() ) : ?>
+                        <p class="ngxcp-ok">
+                            &#10003; <?php esc_html_e( 'PLL_COOKIE is set to false - Polylang does not set its cookie, so pages can be cached.', 'reqad-cache-purger' ); ?>
+                        </p>
+                    <?php else : ?>
+                        <div id="ngxcp-pll-cookie-panel">
+                        <p><?php esc_html_e( 'Polylang\'s pll_language cookie stops nginx from caching the first page of every visit.', 'reqad-cache-purger' ); ?></p>
+                        <p style="margin:16px 0;">
+                            <button type="button" class="button" id="ngxcp-pll-cookie"><?php esc_html_e( 'Turn off the Polylang cookie in wp-config.php', 'reqad-cache-purger' ); ?></button>
+                            <span id="ngxcp-pll-cookie-result" style="margin-left:8px;"></span>
+                        </p>
+                        <p class="description"><?php esc_html_e( 'The language then comes from the URL only. Keep the cookie if a page with no language in its URL has to remember the visitor\'s choice.', 'reqad-cache-purger' ); ?></p>
+                        <p class="description" style="margin-top:12px;"><?php esc_html_e( 'Or add this line to wp-config.php by hand:', 'reqad-cache-purger' ); ?></p>
+                        <p><code>define( 'PLL_COOKIE', false );</code></p>
+                        </div>
+                    <?php endif; ?>
+                </td>
+            </tr>
+        </table>
+	</div>
+        <?php endif; ?>
+
+        <hr />
+
+	<div class="ngxcp-box">
         <h2><?php esc_html_e( 'Cache self-test', 'reqad-cache-purger' ); ?></h2>
         <p><?php esc_html_e( 'Fetches the home page twice and reads the cache status header to confirm caching is active.', 'reqad-cache-purger' ); ?></p>
-        <p>
-            <button type="button" class="button button-secondary" id="ngxcp-cache-test"><?php esc_html_e( 'Run cache test', 'reqad-cache-purger' ); ?></button>
-            <span id="ngxcp-cache-test-result" style="margin-left:8px;"></span>
-        </p>
+        <div class="ngxcp-test-row">
+            <div class="ngxcp-test-button">
+                <button type="button" class="button button-secondary" id="ngxcp-cache-test"><?php esc_html_e( 'Run cache test', 'reqad-cache-purger' ); ?></button>
+            </div>
+            <div id="ngxcp-cache-test-result"></div>
+        </div>
 	</div>
     </div>
     <?php

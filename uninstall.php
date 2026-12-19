@@ -13,6 +13,16 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 delete_option( 'ngxcp_options' );
 delete_option( 'ngxcp_cron_last_run' );
 delete_option( 'ngxcp_warm_db_version' );
+delete_option( 'ngxcp_fonts_pending' );
+delete_option( 'ngxcp_fonts_failed' );
+wp_clear_scheduled_hook( 'ngxcp_fonts_fetch' );
+
+// Local Google Fonts (includes/optimize.php).
+require_once ABSPATH . 'wp-admin/includes/file.php';
+if ( WP_Filesystem() ) {
+    global $wp_filesystem;
+    $wp_filesystem->delete( WP_CONTENT_DIR . '/cache/ngxcp', true );
+}
 
 global $wpdb;
 $ngxcp_table = $wpdb->prefix . 'ngxcp_warm_queue';

@@ -29,6 +29,17 @@ function ngxcp_default_options() {
         'warm_max_urls'   => 15,    // Cap on URLs warmed after a full purge.
         'purge_endpoint'  => '',    // Empty = derive from home_url().
         'purge_sslverify' => true,  // Verify TLS on the purge/warm request.
+        'purge_all_on_publish' => true, // New / unpublished item purges the whole cache.
+        // Page optimization (includes/optimize.php), all off by default.
+        'opt_delay_js'          => false,
+        'opt_delay_js_exclude'  => '',
+        'opt_defer_js'          => false,
+        'opt_defer_js_exclude'  => '',
+        'opt_local_fonts'       => false,
+        'opt_no_emojis'         => false,
+        'opt_no_embeds'         => false,
+        'opt_no_dashicons'      => false,
+        'opt_no_jquery_migrate' => false,
     );
 }
 

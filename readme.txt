@@ -2,9 +2,9 @@
 Contributors: wbdv
 Tags: nginx, cache, purge, fastcgi, woocommerce
 Requires at least: 6.0
-Tested up to: 7.0
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.2
+Stable tag: 1.2.0
 License: GPL-2.0+
 License URI: http://www.gnu.org/licenses/gpl-2.0.txt
 
@@ -18,21 +18,42 @@ and purges the affected pages by itself whenever content changes.
 
 It works with nothing configured: the plugin sends an HTTP request to a `/purge`
 location that Nginx handles, and the caching policy itself lives entirely in
-your Nginx configuration. A Settings page exists for the optional extras - a
-background cache warmer, a purge-endpoint override for sites behind a proxy, and
-a cache self-test - but you can ignore all of it.
+your Nginx configuration. A Settings page exists for the optional extras - page
+optimization, a background cache warmer, a purge-endpoint override for sites
+behind a proxy, and a cache self-test - but you can ignore all of it.
 
 **What it purges**
 
 * Admin-bar button - the entire cache, in a single wildcard request.
-* A post or page published, updated, unpublished or trashed - its permalink, the
-  home page and its public taxonomy archives.
+* A post or page updated - its permalink, the home page, its post type archive
+  and its public taxonomy archives.
+* A post or page published, unpublished or trashed, or a published one moved to
+  other categories or tags - the entire cache, because any page may list it (a
+  posts or products grid, a "recent posts" widget). Sites that publish many
+  times a day can turn this off under Settings > Purging; then only the pages
+  above are purged.
 * A WooCommerce product - the above, plus the shop page.
 * A term created, edited or deleted in any public taxonomy - its archive and the
   home page.
 
 Post types with no front-end URL (menu items, revisions, WooCommerce orders and
 similar) are skipped, because they were never cached in the first place.
+
+**Page optimization**
+
+Nginx should be the only page cache, so the plugin offers the speed-ups people
+usually keep a cache plugin for. All are off until you turn them on, and they
+apply to visitors only: logged-in users see pages unchanged.
+
+* Delay JavaScript - scripts load at the visitor's first scroll, tap, key press
+  or mouse move, in their original order. A box lists the scripts to leave alone.
+* Defer JavaScript - scripts run after the page is parsed, inline scripts
+  included, so code that needs jQuery still finds it.
+* Google Fonts - downloaded in the background and served from this site.
+* Remove the emoji script, the embed script, Dashicons for visitors and
+  jQuery Migrate.
+
+Add `?ngxcp_nooptimize=1` to any address to see the page without them.
 
 **Requirements**
 
@@ -175,9 +196,22 @@ mechanisms that know nothing about each other, so pages go stale in ways no
 single purge fixes. Turn page caching off in the other plugin (its minification,
 database and CDN features are fine to keep), or drop the fastcgi_cache
 directives from your vhost and let that plugin do the caching. The Settings page
-warns you when it detects one.
+warns you when it detects one with page caching on.
 
 Object caches such as Redis Object Cache work fine - they are a different layer.
+
+= Something stops working with Delay JavaScript on. =
+
+Add part of the script's file name, or a word from the inline script, to the
+"Do not delay" box under Settings > Page optimization, one per line. To compare,
+open the page in a private window with `?ngxcp_nooptimize=1` added to the address.
+
+= Polylang pages are never cached. =
+
+Polylang sets a `pll_language` cookie on the first visit, and Nginx does not
+cache a page that sets a cookie. With Polylang active, the Settings page has a
+button that adds `define( 'PLL_COOKIE', false );` to wp-config.php. The language
+then comes from the URL only.
 
 = Site Health says "Page cache is not detected". =
 
@@ -190,9 +224,31 @@ core already knows: `add_header X-Cache-Status $upstream_cache_status always;`.
 
 == Screenshots ==
 
-1. The Settings page: the requirements banner, optional cache warmer, purge-endpoint override, WP-Cron helper and one-click cache self-test.
+1. The Settings page: purging, page optimization, cache warming, purge-endpoint override, WP-Cron helper and one-click cache self-test.
 
 == Changelog ==
+
+= 1.2.0 =
+* New: Page optimization settings - delay or defer JavaScript, serve Google
+  Fonts from the site, and remove the emoji script, the embed script, Dashicons
+  for visitors and jQuery Migrate. All off by default and only for visitors who
+  are not logged in. Saving a change purges the cache.
+* New: publishing, unpublishing or trashing an item, or moving a published one to
+  other categories or tags, purges the whole cache, since builder grids, widgets
+  and related-items blocks can list it on any page. On by default; turn it off
+  under Settings > Purging or with the `ngxcp_purge_all_on_publish` filter.
+* Saving a post also purges its post type archive (the posts page for posts).
+* New: with Polylang active, a button adds `define( 'PLL_COOKIE', false );` to
+  wp-config.php. Polylang's language cookie otherwise stops Nginx from caching
+  the first page of every visit.
+* The conflict warning reads each cache plugin's own setting. WP-Optimize, WP
+  Fastest Cache, W3 Total Cache, Breeze, Hummingbird and WP Rocket with page
+  caching off, or LiteSpeed Cache on a server that is not LiteSpeed, get a short
+  note instead of a warning.
+* The WP-Cron setup line ignores an ea-php or alt-php handler left in .htaccess
+  after a cPanel move when that PHP is not installed.
+* Settings page redesign: shorter texts, plain ✓ / ✗ results, the self-test
+  result beside its button, and the plugin version in the footer.
 
 = 1.1.2 =
 * The cache self-test now says why a page is never cached: it names the cookies
@@ -272,6 +328,11 @@ core already knows: `add_header X-Cache-Status $upstream_cache_status always;`.
   WooCommerce product and product-category purging.
 
 == Upgrade Notice ==
+
+= 1.2.0 =
+Publishing or unpublishing content now purges the whole cache by default
+(Settings > Purging turns it off). Adds optional page optimization: delay or
+defer JavaScript, local Google Fonts.
 
 = 1.1.1 =
 Fixes the Site Health "Page cache is not detected" warning and adds a conflict

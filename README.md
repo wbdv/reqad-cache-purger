@@ -7,8 +7,9 @@ publish, update, trash and delete, or site-wide from a button in the admin bar.
 
 It works with nothing configured: the plugin sends an HTTP request to a `/purge`
 location that Nginx handles, and the caching policy lives entirely in your Nginx
-configuration. An optional Settings page adds a background cache warmer, a
-purge-endpoint override and a cache self-test - all of which you can ignore.
+configuration. An optional Settings page adds page optimization, a background
+cache warmer, a purge-endpoint override and a cache self-test - all of which you
+can ignore.
 
 ![The Settings page](assets/screenshot-1.png)
 
@@ -22,6 +23,7 @@ purge-endpoint override and a cache self-test - all of which you can ignore.
 - [Installing the plugin](#installing-the-plugin)
 - [Verifying it works](#verifying-it-works)
 - [What gets purged, and when](#what-gets-purged-and-when)
+- [Page optimization](#page-optimization)
 - [Filters](#filters)
 - [Purging behind a proxy or Cloudflare](#purging-behind-a-proxy-or-cloudflare)
 - [Other caching plugins](#other-caching-plugins)
@@ -242,7 +244,7 @@ nginx -t && systemctl reload nginx
 ```bash
 cd wp-content/plugins
 git clone https://github.com/wbdv/reqad-cache-purger.git
-wp plugin activate nginx-cache-purger
+wp plugin activate reqad-cache-purger
 ```
 
 There is nothing to configure in WordPress. The plugin derives the purge URL
@@ -283,7 +285,8 @@ nobody has requested yet, and the plugin treats it as success.
 | Event | Purged |
 |---|---|
 | Admin-bar **Purge Nginx Cache** | Everything, in one wildcard request |
-| Post/page published, updated, unpublished or trashed | Its permalink, the home page, its public taxonomy archives |
+| Post/page updated | Its permalink, the home page, its post type archive, its public taxonomy archives |
+| Post/page published, unpublished or trashed, or a published one moved to other categories/tags | Everything (see below) |
 | Product saved (WooCommerce) | The above, plus the shop page |
 | Post permanently deleted | Same set as above |
 | Term created or edited (any public taxonomy) | Its archive and the home page |
@@ -294,6 +297,45 @@ nobody has requested yet, and the plugin treats it as success.
 
 Post types that are not publicly viewable - menu items, revisions, WooCommerce
 orders, most custom internal types - are skipped, since they were never cached.
+
+**Why publishing purges everything.** A new or removed item can show up on any
+page: a posts, portfolio or products grid built with Elementor, Avada or a Query
+Loop block, a "recent posts" widget, related items. Nothing tells which pages
+those are, so the whole cache goes. Edits of an item that stays published (and
+keeps its categories) purge only its own paths. Sites that publish many times a
+day can uncheck *Settings → Purging → New or removed content*; then publishing
+purges the same paths as an edit. The `ngxcp_purge_all_on_publish` filter wins
+over the setting.
+
+---
+
+## Page optimization
+
+Running Nginx as the only page cache means switching off the page cache of WP
+Rocket, WP-Optimize and the like - and with it the reason many sites installed
+them. *Settings → Page optimization* covers the common speed-ups instead. Every
+option is off until you turn it on, applies only to visitors who are not logged
+in, and purges the cache when saved.
+
+| Option | What it does |
+|---|---|
+| **Delay JavaScript** | Scripts are not downloaded or run until the visitor scrolls, taps, presses a key or moves the mouse; then they run in page order, and `DOMContentLoaded` / `load` handlers still fire. A *Do not delay* box takes parts of file names or inline code, one per line. |
+| **Defer JavaScript** | External scripts get `defer`. Inline scripts after the first deferred one are deferred too (as `data:` URLs), so code that needs jQuery still runs after it. With Delay on, this applies to the scripts kept out of the delay. |
+| **Google Fonts** | The Google Fonts CSS and woff2 files are downloaded by a background job into `wp-content/cache/ngxcp/fonts/`; once there, the cache is purged and pages link to the local copy. The preconnect / dns-prefetch hints to Google are dropped. |
+| **Remove** | The emoji script, the embed script, Dashicons for visitors (also when ThickBox asks for it) and jQuery Migrate. |
+
+Things to know:
+
+- Check in a private window. Add `?ngxcp_nooptimize=1` to any address to see the
+  page exactly as WordPress made it.
+- Scripts with `data-no-optimize`, `data-ngxcp-nodelay` or `data-ngxcp-nodefer`
+  are always left alone.
+- With Delay on, two CSS rules keep content visible that would otherwise wait for
+  its script: the WooCommerce product gallery and Elementor entrance animations.
+  Add more with the `ngxcp_delay_js_css` filter.
+- Content that only JavaScript draws (sliders, some tabs) appears at the first
+  interaction. Add those scripts to *Do not delay* if they are above the fold.
+- Uninstalling the plugin deletes `wp-content/cache/ngxcp/`.
 
 ---
 
@@ -353,6 +395,44 @@ Settings page. Return an empty array to silence the warning:
 
 ```php
 add_filter( 'ngxcp_cache_conflicts', '__return_empty_array' );
+```
+
+**`ngxcp_purge_all_on_publish`** - whether publishing, unpublishing or
+re-categorising an item purges the whole cache. Gets the setting's value, the
+post, the new and the old status:
+
+```php
+// Only purge everything for products; posts purge their own paths.
+add_filter( 'ngxcp_purge_all_on_publish', function ( $all, $post ) {
+    return 'product' === $post->post_type;
+}, 10, 2 );
+```
+
+**`ngxcp_optimize_skip`** - return `true` to leave a page as WordPress made it:
+
+```php
+add_filter( 'ngxcp_optimize_skip', function ( $skip ) {
+    return $skip || is_page( 'checkout-test' );
+} );
+```
+
+**`ngxcp_delay_js_exclude`** / **`ngxcp_defer_js_exclude`** - the exclusion
+lines (parts of a script tag or its code), on top of the Settings boxes:
+
+```php
+add_filter( 'ngxcp_delay_js_exclude', function ( $lines ) {
+    $lines[] = 'googletagmanager.com';
+    return $lines;
+} );
+```
+
+**`ngxcp_delay_js_css`** - CSS added to pages whose scripts are delayed, to show
+content that a script would otherwise reveal:
+
+```php
+add_filter( 'ngxcp_delay_js_css', function ( $css ) {
+    return $css . '.my-slider{opacity:1!important}';
+} );
 ```
 
 ---
@@ -444,10 +524,15 @@ Pick one layer:
 
 * **Keep nginx** - switch page caching off in the other plugin. Its other
   features (minification, database cleanup, CDN, lazy-load) are fine to keep
-  running alongside this plugin.
+  running alongside this plugin. Or use this plugin's own
+  [page optimization](#page-optimization) instead.
 * **Keep the plugin** - remove the `fastcgi_cache` directives from the vhost.
 
-The Settings page detects the common ones and warns you. It also warns about
+The Settings page detects the common ones and warns you. It reads each plugin's
+own setting, so WP-Optimize, WP Fastest Cache, W3 Total Cache, Breeze,
+Hummingbird or WP Rocket with page caching off - or LiteSpeed Cache on a server
+that is not LiteSpeed - only get a short note. (WP Fastest Cache minifies and
+combines files only while its page cache is on.) It also warns about
 other nginx purgers (Nginx Helper, Nginx Cache, Proxy Cache Purge): not harmful,
 just redundant.
 
@@ -521,6 +606,28 @@ the original authors for the starting point.
 ---
 
 ## Changelog
+
+### 1.2.0
+
+* **Page optimization.** New Settings section: delay or defer JavaScript, serve
+  Google Fonts from the site, and remove the emoji script, the embed script,
+  Dashicons for visitors and jQuery Migrate. All off by default, visitors only,
+  and saving a change purges the cache. See [Page optimization](#page-optimization).
+* **Publishing purges everything.** Publishing, unpublishing or trashing an item,
+  or moving a published one to other categories or tags, purges the whole cache,
+  since builder grids, widgets and related-items blocks can list it on any page.
+  On by default; *Settings → Purging* or the `ngxcp_purge_all_on_publish` filter
+  turns it off.
+* Saving a post also purges its post type archive (the posts page for posts).
+* **Polylang.** With Polylang active, a button adds
+  `define( 'PLL_COOKIE', false );` to wp-config.php: Polylang's language cookie
+  otherwise stops Nginx from caching the first page of every visit.
+* The conflict warning reads each cache plugin's own page-cache setting, so a
+  plugin installed with page caching off only gets a short note.
+* The WP-Cron setup line ignores an `ea-php` / `alt-php` handler left in
+  `.htaccess` after a cPanel move when that PHP is not installed.
+* Settings page redesign: shorter texts, plain ✓ / ✗ results, the self-test
+  result beside its button, and the plugin version in the footer.
 
 ### 1.1.2
 

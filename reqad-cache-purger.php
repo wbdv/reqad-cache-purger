@@ -3,7 +3,7 @@
  * Plugin Name: Reqad Cache Purger for Nginx
  * Plugin URI:  https://github.com/wbdv/reqad-cache-purger
  * Description: Manages Nginx FastCGI cache for WordPress with global and automatic purging for posts, pages, and WooCommerce products/categories.
- * Version:     1.1.2
+ * Version:     1.2.0
  * Author:      Webdev
  * Author URI:  https://www.webdev.ro
  * License:     GPL-2.0+
@@ -15,12 +15,13 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Exit if accessed directly.
 }
 
-define( 'NGXCP_VERSION', '1.1.2' );
+define( 'NGXCP_VERSION', '1.2.0' );
 define( 'NGXCP_URL', plugin_dir_url( __FILE__ ) );
 
 require_once __DIR__ . '/includes/options.php';
 require_once __DIR__ . '/includes/compat.php';
 require_once __DIR__ . '/includes/warmer.php';
+require_once __DIR__ . '/includes/optimize.php';
 if ( is_admin() ) {
     require_once __DIR__ . '/includes/settings.php';
 }
@@ -385,6 +386,18 @@ function ngxcp_paths_for_post( $post ) {
         }
     }
 
+    // The post type's own archive (/project-view/, /portfolio/...); for
+    // posts that is the page for posts when one is set.
+    $archive = 'post' === $post->post_type
+        ? ( get_option( 'page_for_posts' ) ? get_permalink( (int) get_option( 'page_for_posts' ) ) : '' )
+        : get_post_type_archive_link( $post->post_type );
+    if ( ! empty( $archive ) ) {
+        $parsed = wp_parse_url( $archive );
+        if ( ! empty( $parsed['path'] ) ) {
+            $paths[] = $parsed['path'];
+        }
+    }
+
     // WooCommerce shop page, when a product changed.
     if ( 'product' === $post->post_type && function_exists( 'wc_get_page_permalink' ) ) {
         $shop = wc_get_page_permalink( 'shop' );
@@ -440,6 +453,29 @@ function ngxcp_purge_on_transition_post_status( $new_status, $old_status, $post 
     $is_public  = in_array( $new_status, array( 'publish', 'future' ), true );
     if ( ! $was_public && ! $is_public ) {
         ngxcp_log( 'Post ' . $post->ID . ' went ' . $old_status . ' -> ' . $new_status . '. Nothing to purge.' );
+        return;
+    }
+
+    /*
+     * Something appeared or went away. Any page may list it - a page built
+     * with a portfolio / posts / products grid (Avada, Elementor, a Query
+     * Loop block), a "recent posts" widget, related items - and nothing
+     * tells which pages those are, so purge the whole cache. Edits of an
+     * item that stays published only purge its own paths below, unless its
+     * categories / tags changed (ngxcp_purge_on_set_object_terms()).
+     *
+     * Settings > Reqad Cache Purger > "New or removed content" (on by
+     * default) turns this off; the filter 'ngxcp_purge_all_on_publish' still
+     * wins over the setting.
+     */
+    if ( $was_public !== $is_public && ngxcp_purge_all_on_publish( $post, $new_status, $old_status ) ) {
+        ngxcp_log( 'Post ' . $post->ID . ' went ' . $old_status . ' -> ' . $new_status . '. Purging everything.' );
+        ngxcp_purge_everything( $post->post_type . ' ' . $new_status );
+        return;
+    }
+
+    // Its terms changed in this same save: the whole cache is gone already.
+    if ( ngxcp_everything_purged() ) {
         return;
     }
 
@@ -559,17 +595,91 @@ add_action( 'delete_term', 'ngxcp_purge_on_delete_term', 10, 4 );
  * @param string $reason Short label for the debug log.
  */
 function ngxcp_purge_everything( $reason = 'all' ) {
-    static $done = false;
-    if ( $done ) {
+    if ( ngxcp_everything_purged() ) {
         return;
     }
-    $done = true;
+    ngxcp_everything_purged( true );
 
     ngxcp_send_purge_request( ngxcp_purge_url( '/*' ), $reason, 'all' );
 
     /** Fires after the whole cache has been purged. */
     do_action( 'ngxcp_purged_all' );
 }
+
+/**
+ * Has this request already purged the whole cache? Single-path purges after
+ * that would only be extra round-trips.
+ *
+ * @param bool $set Mark it as done.
+ * @return bool
+ */
+function ngxcp_everything_purged( $set = false ) {
+    static $done = false;
+    if ( $set ) {
+        $done = true;
+    }
+    return $done;
+}
+
+/**
+ * Should a change in what is listed where purge the whole cache?
+ * Settings > "New or removed content" (on by default); the filter
+ * 'ngxcp_purge_all_on_publish' wins over the setting.
+ *
+ * @param WP_Post $post
+ * @param string  $new_status
+ * @param string  $old_status
+ * @return bool
+ */
+function ngxcp_purge_all_on_publish( $post, $new_status, $old_status ) {
+    return (bool) apply_filters( 'ngxcp_purge_all_on_publish', (bool) ngxcp_get_option( 'purge_all_on_publish' ), $post, $new_status, $old_status );
+}
+
+/**
+ * A published item's categories, tags or other terms changed: it moves into
+ * or out of lists (a grid that shows only one category, a term archive, a
+ * related items block), the same as publishing it, so purge the whole cache
+ * under the same setting.
+ *
+ * @param int    $object_id
+ * @param array  $terms
+ * @param array  $tt_ids     Term taxonomy ids now.
+ * @param string $taxonomy
+ * @param bool   $append
+ * @param array  $old_tt_ids Term taxonomy ids before.
+ */
+function ngxcp_purge_on_set_object_terms( $object_id, $terms, $tt_ids, $taxonomy, $append, $old_tt_ids ) {
+    if ( ngxcp_everything_purged() ) {
+        return;
+    }
+    $new = array_map( 'intval', (array) $tt_ids );
+    $old = array_map( 'intval', (array) $old_tt_ids );
+    sort( $new );
+    sort( $old );
+    if ( $new === $old ) {
+        return;
+    }
+
+    $tax = get_taxonomy( $taxonomy );
+    if ( ! $tax || empty( $tax->public ) ) {
+        return;
+    }
+
+    $post = get_post( $object_id );
+    if ( ! $post || wp_is_post_revision( $post ) || ! is_post_type_viewable( $post->post_type ) ) {
+        return;
+    }
+    // Drafts are in no list yet; publishing them is handled by the status change.
+    if ( ! in_array( $post->post_status, array( 'publish', 'future' ), true ) ) {
+        return;
+    }
+
+    if ( ngxcp_purge_all_on_publish( $post, $post->post_status, $post->post_status ) ) {
+        ngxcp_log( 'Post ' . $post->ID . ' changed ' . $taxonomy . ' terms. Purging everything.' );
+        ngxcp_purge_everything( $post->post_type . ' ' . $taxonomy );
+    }
+}
+add_action( 'set_object_terms', 'ngxcp_purge_on_set_object_terms', 10, 6 );
 
 
 /**
