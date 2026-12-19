@@ -105,6 +105,7 @@ function ngxcp_settings_assets( $hook ) {
         '.ngxcp-settings .form-table th,.ngxcp-settings .form-table td{vertical-align:top;line-height:1.5}'
         . '.ngxcp-settings .form-table th{padding-top:19px}'
         . '.ngxcp-settings .form-table td>p:first-child,.ngxcp-settings .form-table td>label:first-child{display:block;margin-top:4px}'
+        . '.ngxcp-settings .ngxcp-checklist>label{display:block;margin-top:4px}'
         . '.ngxcp-settings .ngxcp-box{padding:10px 25px;background:#fff;border-top:6px solid #def}'
         . '.ngxcp-settings .ngxcp-box h2{font-size:22px}'
         . '.ngxcp-settings .form-table th{font-size:15px}'
@@ -697,19 +698,19 @@ function ngxcp_settings_render() {
                 </tr>
                 <tr>
                     <th scope="row"><?php esc_html_e( 'Remove', 'reqad-cache-purger' ); ?></th>
-                    <td>
+                    <td class="ngxcp-checklist">
                         <label>
                             <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_no_emojis]" value="1" <?php checked( $o['opt_no_emojis'] ); ?> />
                             <?php esc_html_e( 'Emoji script (browsers show emoji themselves)', 'reqad-cache-purger' ); ?>
-                        </label><br />
+                        </label>
                         <label>
                             <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_no_embeds]" value="1" <?php checked( $o['opt_no_embeds'] ); ?> />
                             <?php esc_html_e( 'Embed script (YouTube and other embeds keep working)', 'reqad-cache-purger' ); ?>
-                        </label><br />
+                        </label>
                         <label>
                             <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_no_dashicons]" value="1" <?php checked( $o['opt_no_dashicons'] ); ?> />
                             <?php esc_html_e( 'Dashicons for visitors (only if the theme does not use them)', 'reqad-cache-purger' ); ?>
-                        </label><br />
+                        </label>
                         <label>
                             <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_no_jquery_migrate]" value="1" <?php checked( $o['opt_no_jquery_migrate'] ); ?> />
                             <?php esc_html_e( 'jQuery Migrate (only with up-to-date themes and plugins)', 'reqad-cache-purger' ); ?>
