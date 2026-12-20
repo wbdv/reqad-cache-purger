@@ -57,16 +57,27 @@ function ngxcp_settings_sanitize( $input ) {
     $out['purge_sslverify'] = ! empty( $input['purge_sslverify'] );
     $out['purge_all_on_publish'] = ! empty( $input['purge_all_on_publish'] );
 
-    foreach ( array( 'opt_delay_js', 'opt_defer_js', 'opt_local_fonts', 'opt_no_emojis', 'opt_no_embeds', 'opt_no_dashicons', 'opt_no_jquery_migrate' ) as $key ) {
+    foreach ( array( 'opt_delay_js', 'opt_defer_js', 'opt_local_fonts', 'opt_no_emojis', 'opt_no_embeds', 'opt_no_dashicons', 'opt_no_jquery_migrate', 'opt_minify_css', 'opt_minify_js', 'opt_ucss', 'opt_lazy_img', 'opt_lazy_iframe', 'opt_lazy_youtube' ) as $key ) {
         $out[ $key ] = ! empty( $input[ $key ] );
     }
-    foreach ( array( 'opt_delay_js_exclude', 'opt_defer_js_exclude' ) as $key ) {
+    foreach ( array( 'opt_delay_js_exclude', 'opt_defer_js_exclude', 'opt_minify_exclude', 'opt_ucss_keep', 'opt_lazy_exclude', 'cache_exclude' ) as $key ) {
         $lines       = isset( $input[ $key ] ) ? ngxcp_opt_lines( sanitize_textarea_field( (string) $input[ $key ] ) ) : array();
         $out[ $key ] = implode( "\n", array_slice( array_unique( $lines ), 0, 100 ) );
     }
 
+    $full                 = isset( $input['opt_ucss_full'] ) ? (string) $input['opt_ucss_full'] : 'load';
+    $out['opt_ucss_full'] = in_array( $full, array( 'load', 'interaction', 'never' ), true ) ? $full : 'load';
+
+    $skip                 = isset( $input['opt_lazy_skip'] ) ? (int) $input['opt_lazy_skip'] : 3;
+    $out['opt_lazy_skip'] = min( 20, max( 0, $skip ) );
+
     $max = isset( $input['warm_max_urls'] ) ? (int) $input['warm_max_urls'] : 15;
     $out['warm_max_urls'] = min( 200, max( 1, $max ) );
+
+    $out['warm_mode'] = isset( $input['warm_mode'] ) && 'all' === $input['warm_mode'] ? 'all' : 'recent';
+
+    $rate                   = isset( $input['warm_per_minute'] ) ? (int) $input['warm_per_minute'] : 5;
+    $out['warm_per_minute'] = min( 60, max( 1, $rate ) );
 
     $endpoint = isset( $input['purge_endpoint'] ) ? trim( (string) $input['purge_endpoint'] ) : '';
     if ( '' !== $endpoint ) {
@@ -114,6 +125,13 @@ function ngxcp_settings_assets( $hook ) {
         . '.ngxcp-settings .ngxcp-ok{color:#008a20;font-weight:600}'
         . '.ngxcp-settings .ngxcp-err{color:#d63638;font-weight:600}'
         . '.ngxcp-settings p.ngxcp-ok{margin:4px 0 0}'
+        . '.ngxcp-settings label,.ngxcp-settings input[type=checkbox],.ngxcp-settings input[type=radio]{cursor:pointer}'
+        . '.ngxcp-settings p.ngxcp-warn{margin:6px 0 0;color:#b32d2e;font-weight:600}'
+        . '.ngxcp-dialog{max-width:480px;padding:8px 24px 16px;border:0;border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,.3)}'
+        . '.ngxcp-dialog::backdrop{background:rgba(0,0,0,.5)}'
+        . '.ngxcp-dialog h2{font-size:18px}'
+        . '.ngxcp-dialog p{font-size:14px}'
+        . '.ngxcp-dialog .ngxcp-dialog-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}'
         // Self-test: button in the label column, result in the content
         // column (th 200px + 10px padding, td 10px padding), first line
         // level with the button text, a long message wrapping under itself.
@@ -121,6 +139,16 @@ function ngxcp_settings_assets( $hook ) {
         . '.ngxcp-settings .ngxcp-test-button{flex:0 0 220px}'
         . '#ngxcp-cache-test-result{flex:1;max-width:70em;padding-top:4px;font-size:14px;line-height:1.5}'
         . '#ngxcp-cache-test-result>span{display:flex;gap:6px}'
+        . '.ngxcp-settings .ngxcp-db-row{display:flex;align-items:center;gap:12px;min-height:30px}'
+        . '.ngxcp-settings .ngxcp-db-count{min-width:5em;font-size:15px;font-weight:600}'
+        . '.ngxcp-settings .ngxcp-db-item th label{display:flex;align-items:center;gap:8px;min-height:30px}'
+        . '.ngxcp-settings .ngxcp-db-item th input{margin:0}'
+        . '.ngxcp-settings .ngxcp-db-submit{display:flex;align-items:center;gap:12px;margin:8px 0 16px}'
+        . '.ngxcp-settings .ngxcp-db-result .spinner,.ngxcp-settings .ngxcp-warm-queue .spinner{float:none;margin:0}'
+        . '.ngxcp-settings .ngxcp-warm-queue{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:14px}'
+        . '.ngxcp-settings .ngxcp-warm-all-row{display:flex;align-items:center;gap:12px;margin:0 0 8px}'
+        . '.ngxcp-settings .ngxcp-warm-all-row[hidden]{display:none}'
+        . '.ngxcp-settings input.ngxcp-inline-number{width:4.5em;margin:0 4px}'
     );
     wp_enqueue_script(
         'ngxcp-settings',
@@ -137,6 +165,21 @@ function ngxcp_settings_assets( $hook ) {
             'test_nonce' => wp_create_nonce( 'ngxcp_cache_test' ),
             'cron_nonce' => wp_create_nonce( 'ngxcp_cron_setup' ),
             'pll_nonce'  => wp_create_nonce( 'ngxcp_pll_cookie' ),
+            'db_nonce'   => wp_create_nonce( 'ngxcp_db_clean' ),
+            'warm_nonce' => wp_create_nonce( 'ngxcp_warm_all' ),
+            /* translators: %s: list of what will be deleted, e.g. "Post revisions (12), Spam comments (3)" */
+            'db_confirm' => __( 'Delete %s? This cannot be undone.', 'reqad-cache-purger' ),
+            'db_waiting' => __( 'Waiting…', 'reqad-cache-purger' ),
+            'db_running' => __( 'Deleting…', 'reqad-cache-purger' ),
+            /* translators: %s: number of items */
+            'db_done'    => __( '%s deleted.', 'reqad-cache-purger' ),
+            /* translators: %s: number of items */
+            'db_more'    => __( 'Deleting… %s so far.', 'reqad-cache-purger' ),
+            /* translators: 1: number of items deleted, 2: number of items that could not be deleted */
+            'db_partial' => __( '%1$s deleted, %2$s could not be.', 'reqad-cache-purger' ),
+            /* translators: %s: number of items, in all */
+            'db_all'     => __( 'Done: %s deleted in all.', 'reqad-cache-purger' ),
+            'db_stopped' => __( 'Stopped: see the row marked with a cross.', 'reqad-cache-purger' ),
             'testing'    => __( 'Testing…', 'reqad-cache-purger' ),
             'working'    => __( 'Working…', 'reqad-cache-purger' ),
         )
@@ -393,6 +436,16 @@ function ngxcp_write_pll_cookie_off() {
 }
 
 /**
+ * May the current user change wp-config.php? On a multisite network the file
+ * belongs to every site, so only a network admin may.
+ *
+ * @return bool
+ */
+function ngxcp_can_edit_wp_config() {
+    return is_multisite() ? current_user_can( 'manage_network_options' ) : current_user_can( 'manage_options' );
+}
+
+/**
  * Add `define( '<name>', <value> );` right after the opening PHP tag of
  * wp-config.php. Refuses when the file already mentions the constant, so a
  * hand-made define is never doubled or contradicted.
@@ -460,7 +513,7 @@ function ngxcp_write_wp_config_define( $name, $value ) {
  */
 function ngxcp_ajax_cron_setup() {
     check_ajax_referer( 'ngxcp_cron_setup', 'nonce' );
-    if ( ! current_user_can( 'manage_options' ) ) {
+    if ( ! ngxcp_can_edit_wp_config() ) {
         wp_send_json_error( array( 'message' => __( 'Permission denied.', 'reqad-cache-purger' ) ) );
     }
     $result = ngxcp_write_disable_wp_cron();
@@ -476,7 +529,7 @@ add_action( 'wp_ajax_ngxcp_cron_setup', 'ngxcp_ajax_cron_setup' );
  */
 function ngxcp_ajax_pll_cookie() {
     check_ajax_referer( 'ngxcp_pll_cookie', 'nonce' );
-    if ( ! current_user_can( 'manage_options' ) ) {
+    if ( ! ngxcp_can_edit_wp_config() ) {
         wp_send_json_error( array( 'message' => __( 'Permission denied.', 'reqad-cache-purger' ) ) );
     }
     $result = ngxcp_write_pll_cookie_off();
@@ -486,6 +539,65 @@ function ngxcp_ajax_pll_cookie() {
     wp_send_json_error( array( 'message' => $result['message'] ) );
 }
 add_action( 'wp_ajax_ngxcp_pll_cookie', 'ngxcp_ajax_pll_cookie' );
+
+/**
+ * What the warming queue holds, in words.
+ *
+ * @param int $queued URLs in the queue.
+ * @return string
+ */
+function ngxcp_warm_queue_message( $queued ) {
+    if ( $queued < 1 ) {
+        return __( 'The queue is empty: every page that was waiting has been warmed.', 'reqad-cache-purger' );
+    }
+    $seconds = (int) max( 60, ceil( $queued / ngxcp_warm_batch() ) * MINUTE_IN_SECONDS );
+    return sprintf(
+        /* translators: 1: number of URLs, 2: time, e.g. "5 mins" */
+        _n( '%1$s URL waiting to be warmed, about %2$s left.', '%1$s URLs waiting to be warmed, about %2$s left.', $queued, 'reqad-cache-purger' ),
+        number_format_i18n( $queued ),
+        human_time_diff( 0, $seconds )
+    );
+}
+
+/**
+ * AJAX: queue the whole site for warming.
+ */
+function ngxcp_ajax_warm_all() {
+    check_ajax_referer( 'ngxcp_warm_all', 'nonce' );
+    if ( ! current_user_can( 'manage_options' ) ) {
+        wp_send_json_error( array( 'message' => __( 'Permission denied.', 'reqad-cache-purger' ) ) );
+    }
+    if ( ! ngxcp_warm_enabled() ) {
+        wp_send_json_error( array( 'message' => __( 'Turn on the warmer and save first.', 'reqad-cache-purger' ) ) );
+    }
+    ngxcp_warm_fill();
+    $queued = ngxcp_warm_queue_count();
+    wp_send_json_success(
+        array(
+            'queued'  => $queued,
+            'message' => ngxcp_warm_queue_message( $queued ),
+        )
+    );
+}
+add_action( 'wp_ajax_ngxcp_warm_all', 'ngxcp_ajax_warm_all' );
+
+/**
+ * AJAX: how many URLs are still waiting (the Queue row refreshes itself).
+ */
+function ngxcp_ajax_warm_status() {
+    check_ajax_referer( 'ngxcp_warm_all', 'nonce' );
+    if ( ! current_user_can( 'manage_options' ) ) {
+        wp_send_json_error( array( 'message' => __( 'Permission denied.', 'reqad-cache-purger' ) ) );
+    }
+    $queued = ngxcp_warm_queue_count();
+    wp_send_json_success(
+        array(
+            'queued'  => $queued,
+            'message' => ngxcp_warm_queue_message( $queued ),
+        )
+    );
+}
+add_action( 'wp_ajax_ngxcp_warm_status', 'ngxcp_ajax_warm_status' );
 
 /**
  * AJAX: cache self-test. Fetch the home page twice through the endpoint and
@@ -500,6 +612,9 @@ function ngxcp_ajax_cache_test() {
     $endpoint = ngxcp_purge_endpoint();
     if ( '' === $endpoint ) {
         wp_send_json_error( array( 'message' => __( 'Could not determine the site endpoint.', 'reqad-cache-purger' ) ) );
+    }
+    if ( ngxcp_cache_excluded( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ) ) {
+        wp_send_json_error( array( 'message' => __( 'The home page is on the "Never cache" list, so this test cannot check the cache.', 'reqad-cache-purger' ) ) );
     }
 
     $home_host     = wp_parse_url( home_url( '/' ), PHP_URL_HOST );
@@ -545,6 +660,15 @@ function ngxcp_ajax_cache_test() {
         );
         if ( ngxcp_polylang_active() && defined( 'PLL_COOKIE' ) && in_array( PLL_COOKIE, $set_cookies, true ) ) {
             $cookie_note .= ' ' . __( 'For Polylang, use the Polylang section above.', 'reqad-cache-purger' );
+        }
+        // A PHP session cookie does not say who started the session: ask the
+        // page once more with the tracer on (includes/session-trace.php).
+        $session_names = array_unique( array( 'PHPSESSID', (string) ini_get( 'session.name' ) ) );
+        if ( array_intersect( $session_names, $set_cookies ) ) {
+            $trace = ngxcp_session_trace_run( $endpoint . '/', $args );
+            if ( '' !== $trace ) {
+                $cookie_note .= ' ' . $trace;
+            }
         }
     }
     if ( $vary_cookie ) {
@@ -647,16 +771,23 @@ function ngxcp_settings_render() {
         <form method="post" action="options.php">
             <?php settings_fields( 'ngxcp_settings_group' ); ?>
 
-            <h2><?php esc_html_e( 'Purging', 'reqad-cache-purger' ); ?></h2>
+            <h2><?php esc_html_e( 'Caching and purging', 'reqad-cache-purger' ); ?></h2>
             <table class="form-table" role="presentation">
                 <tr>
                     <th scope="row"><?php esc_html_e( 'New or removed content', 'reqad-cache-purger' ); ?></th>
                     <td>
                         <label>
                             <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[purge_all_on_publish]" value="1" <?php checked( $o['purge_all_on_publish'] ); ?> />
-                            <?php esc_html_e( 'Purge the whole cache when a post, page, project or product is published, unpublished, trashed or moved to other categories or tags.', 'reqad-cache-purger' ); ?>
+                            <?php esc_html_e( 'Purge the whole cache when a post, page, project or product is published, unpublished, trashed, moved to other categories or tags, or given another date.', 'reqad-cache-purger' ); ?>
                         </label>
                         <p class="description"><?php esc_html_e( 'Keeps lists of posts and products up to date on every page - uncheck it only if you publish many times a day.', 'reqad-cache-purger' ); ?></p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><label for="ngxcp_cache_exclude"><?php esc_html_e( 'Never cache', 'reqad-cache-purger' ); ?></label></th>
+                    <td>
+                        <p class="description"><?php esc_html_e( 'Pages that change for every visit (a form with a counter, live prices). Every visit to them is built by WordPress, so keep the list short.', 'reqad-cache-purger' ); ?></p>
+                        <p><textarea id="ngxcp_cache_exclude" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[cache_exclude]" rows="3" class="large-text code" placeholder="<?php esc_attr_e( 'One per line, the address or its path: /contact/ or, with everything under it, /events/*', 'reqad-cache-purger' ); ?>"><?php echo esc_textarea( $o['cache_exclude'] ); ?></textarea></p>
                     </td>
                 </tr>
             </table>
@@ -668,10 +799,20 @@ function ngxcp_settings_render() {
                     <th scope="row"><?php esc_html_e( 'Delay JavaScript', 'reqad-cache-purger' ); ?></th>
                     <td>
                         <label>
-                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_delay_js]" value="1" <?php checked( $o['opt_delay_js'] ); ?> />
+                            <input type="checkbox" id="ngxcp-opt-delay-js" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_delay_js]" value="1" <?php checked( $o['opt_delay_js'] ); ?> />
                             <?php esc_html_e( 'Run scripts only after the visitor scrolls, taps or moves the mouse.', 'reqad-cache-purger' ); ?>
                         </label>
+                        <p class="ngxcp-warn"><?php esc_html_e( 'Use with caution and test your site: sliders and animations on the first screen often stay still until the visitor moves.', 'reqad-cache-purger' ); ?></p>
                         <p class="description"><?php esc_html_e( 'The biggest speed gain. If something on the first screen (a slider, an animation, a menu) waits for the mouse, add its script below.', 'reqad-cache-purger' ); ?></p>
+                        <dialog id="ngxcp-delay-warning" class="ngxcp-dialog" aria-labelledby="ngxcp-delay-warning-title">
+                            <h2 id="ngxcp-delay-warning-title"><?php esc_html_e( 'Delay JavaScript: test your site', 'reqad-cache-purger' ); ?></h2>
+                            <p><?php esc_html_e( 'Sliders, animations, menus and other things on the first screen may stay still until the visitor scrolls, taps or moves the mouse.', 'reqad-cache-purger' ); ?></p>
+                            <p><?php esc_html_e( 'After saving, open your main pages in a private window. If something does not work, add its script to "Do not delay" or turn this off.', 'reqad-cache-purger' ); ?></p>
+                            <p class="ngxcp-dialog-buttons">
+                                <button type="button" class="button" id="ngxcp-delay-warning-cancel"><?php esc_html_e( 'Cancel', 'reqad-cache-purger' ); ?></button>
+                                <button type="button" class="button button-primary" id="ngxcp-delay-warning-ok"><?php esc_html_e( 'Turn on, I will test', 'reqad-cache-purger' ); ?></button>
+                            </p>
+                        </dialog>
                         <p><textarea name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_delay_js_exclude]" rows="3" class="large-text code" placeholder="<?php esc_attr_e( 'Do not delay: one per line, part of the file name or code, e.g. revslider', 'reqad-cache-purger' ); ?>"><?php echo esc_textarea( $o['opt_delay_js_exclude'] ); ?></textarea></p>
                     </td>
                 </tr>
@@ -684,6 +825,71 @@ function ngxcp_settings_render() {
                         </label>
                         <p class="description"><?php esc_html_e( 'With Delay on, this applies to the scripts kept out of the delay.', 'reqad-cache-purger' ); ?></p>
                         <p><textarea name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_defer_js_exclude]" rows="3" class="large-text code" placeholder="<?php esc_attr_e( 'Do not defer: one per line, part of the file name or code', 'reqad-cache-purger' ); ?>"><?php echo esc_textarea( $o['opt_defer_js_exclude'] ); ?></textarea></p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Minify', 'reqad-cache-purger' ); ?></th>
+                    <td class="ngxcp-checklist">
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_minify_css]" value="1" <?php checked( $o['opt_minify_css'] ); ?> />
+                            <?php esc_html_e( 'CSS files', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_minify_js]" value="1" <?php checked( $o['opt_minify_js'] ); ?> />
+                            <?php esc_html_e( 'JavaScript files', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <p class="description"><?php esc_html_e( 'Pages load smaller copies of the site\'s CSS and JavaScript files, made once and kept in wp-content/cache/ngxcp/min. Files that are minified already stay as they are.', 'reqad-cache-purger' ); ?></p>
+                        <p><textarea name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_minify_exclude]" rows="3" class="large-text code" placeholder="<?php esc_attr_e( 'Do not minify: one per line, part of the file name', 'reqad-cache-purger' ); ?>"><?php echo esc_textarea( $o['opt_minify_exclude'] ); ?></textarea></p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Unused CSS', 'reqad-cache-purger' ); ?></th>
+                    <td class="ngxcp-checklist">
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_ucss]" value="1" <?php checked( $o['opt_ucss'] ); ?> />
+                            <?php esc_html_e( 'Put only the CSS each page uses in the page.', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <p class="description"><?php esc_html_e( 'The page shows without waiting for CSS files. Then load the full files:', 'reqad-cache-purger' ); ?></p>
+                        <?php
+                        $ngxcp_full = array(
+                            'load'        => __( 'after the page has loaded (safest)', 'reqad-cache-purger' ),
+                            'interaction' => __( 'when the visitor scrolls, taps or moves the mouse', 'reqad-cache-purger' ),
+                            'never'       => __( 'never (fastest: check menus, popups and the cart first)', 'reqad-cache-purger' ),
+                        );
+                        foreach ( $ngxcp_full as $ngxcp_value => $ngxcp_label ) :
+                            ?>
+                            <label>
+                                <input type="radio" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_ucss_full]" value="<?php echo esc_attr( $ngxcp_value ); ?>" <?php checked( $o['opt_ucss_full'], $ngxcp_value ); ?> />
+                                <?php echo esc_html( $ngxcp_label ); ?>
+                            </label>
+                        <?php endforeach; ?>
+                        <p><textarea name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_ucss_keep]" rows="3" class="large-text code" placeholder="<?php esc_attr_e( 'Always keep: one per line, a class or the start of one (menu-open, slick-), or a CSS file name', 'reqad-cache-purger' ); ?>"><?php echo esc_textarea( $o['opt_ucss_keep'] ); ?></textarea></p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Lazy load', 'reqad-cache-purger' ); ?></th>
+                    <td class="ngxcp-checklist">
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_lazy_img]" value="1" <?php checked( $o['opt_lazy_img'] ); ?> />
+                            <?php esc_html_e( 'Images: load them when the visitor scrolls near them.', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_lazy_iframe]" value="1" <?php checked( $o['opt_lazy_iframe'] ); ?> />
+                            <?php esc_html_e( 'Iframes: videos, maps and other embeds, the same way.', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <label>
+                            <input type="checkbox" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_lazy_youtube]" value="1" <?php checked( $o['opt_lazy_youtube'] ); ?> />
+                            <?php esc_html_e( 'YouTube: show the video\'s image and load the player when it is clicked.', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <p>
+                            <label for="ngxcp_lazy_skip" style="display:inline;margin:0">
+                                <?php esc_html_e( 'Load the first', 'reqad-cache-purger' ); ?>
+                            </label>
+                            <input type="number" min="0" max="20" id="ngxcp_lazy_skip" class="ngxcp-inline-number" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_lazy_skip]" value="<?php echo esc_attr( $o['opt_lazy_skip'] ); ?>" />
+                            <?php esc_html_e( 'images of each page at once (the logo and the main image).', 'reqad-cache-purger' ); ?>
+                        </p>
+                        <p class="description"><?php esc_html_e( 'The browser does the loading, no script is added. If an image in a slider or gallery shows late or with the wrong height, add it below.', 'reqad-cache-purger' ); ?></p>
+                        <p><textarea name="<?php echo esc_attr( NGXCP_OPTION ); ?>[opt_lazy_exclude]" rows="3" class="large-text code" placeholder="<?php esc_attr_e( 'Do not lazy load: one per line, part of the image or iframe tag, e.g. logo or a class name', 'reqad-cache-purger' ); ?>"><?php echo esc_textarea( $o['opt_lazy_exclude'] ); ?></textarea></p>
                     </td>
                 </tr>
                 <tr>
@@ -732,27 +938,44 @@ function ngxcp_settings_render() {
                     </td>
                 </tr>
                 <tr>
-                    <th scope="row"><label for="ngxcp_warm_max"><?php esc_html_e( 'URLs per full purge', 'reqad-cache-purger' ); ?></label></th>
+                    <th scope="row"><?php esc_html_e( 'After a full purge', 'reqad-cache-purger' ); ?></th>
+                    <td class="ngxcp-checklist">
+                        <label>
+                            <input type="radio" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[warm_mode]" value="recent" <?php checked( 'all' !== $o['warm_mode'] ); ?> />
+                            <?php esc_html_e( 'Warm the home page and the newest posts:', 'reqad-cache-purger' ); ?>
+                            <input type="number" min="1" max="200" id="ngxcp_warm_max" class="ngxcp-inline-number" aria-label="<?php esc_attr_e( 'Number of URLs', 'reqad-cache-purger' ); ?>" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[warm_max_urls]" value="<?php echo esc_attr( $o['warm_max_urls'] ); ?>" />
+                            <?php esc_html_e( 'URLs', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <label>
+                            <input type="radio" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[warm_mode]" value="all" <?php checked( 'all', $o['warm_mode'] ); ?> />
+                            <?php esc_html_e( 'Warm the whole site: every page, post, product and category (preload).', 'reqad-cache-purger' ); ?>
+                        </label>
+                        <p class="description"><?php esc_html_e( 'The home page and the newest posts are warmed first either way.', 'reqad-cache-purger' ); ?></p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><label for="ngxcp_warm_rate"><?php esc_html_e( 'Pages per minute', 'reqad-cache-purger' ); ?></label></th>
                     <td>
-                        <input type="number" min="1" max="200" id="ngxcp_warm_max" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[warm_max_urls]" value="<?php echo esc_attr( $o['warm_max_urls'] ); ?>" class="small-text" />
-                        <p class="description"><?php esc_html_e( 'After a full purge, warm at most this many URLs (home page + most recent posts). The whole sitemap is never warmed at once.', 'reqad-cache-purger' ); ?></p>
+                        <input type="number" min="1" max="60" id="ngxcp_warm_rate" name="<?php echo esc_attr( NGXCP_OPTION ); ?>[warm_per_minute]" value="<?php echo esc_attr( $o['warm_per_minute'] ); ?>" class="small-text" />
+                        <p class="description"><?php esc_html_e( 'How fast the queue is warmed. Each page warmed is built by PHP like a visit: raise it only if the server has room.', 'reqad-cache-purger' ); ?></p>
                     </td>
                 </tr>
                 <?php if ( $o['warmer_enabled'] ) : ?>
                 <tr>
                     <th scope="row"><?php esc_html_e( 'Queue', 'reqad-cache-purger' ); ?></th>
                     <td>
-                        <?php
-                        $queued = ngxcp_warm_queue_count();
-                        echo esc_html(
-                            sprintf(
-                                /* translators: %s: number of URLs */
-                                _n( '%s URL waiting to be warmed.', '%s URLs waiting to be warmed.', $queued, 'reqad-cache-purger' ),
-                                number_format_i18n( $queued )
-                            )
-                        );
-                        ?>
-                        <p class="description"><?php esc_html_e( 'Drained a few URLs at a time on each cron run.', 'reqad-cache-purger' ); ?></p>
+                        <?php $queued = ngxcp_warm_queue_count(); ?>
+                        <p id="ngxcp-warm-queue" class="ngxcp-warm-queue" data-queued="<?php echo esc_attr( $queued ); ?>">
+                            <?php if ( $queued > 0 ) : ?>
+                                <span class="spinner is-active"></span>
+                            <?php endif; ?>
+                            <span class="ngxcp-warm-queue-text"><?php echo esc_html( ngxcp_warm_queue_message( $queued ) ); ?></span>
+                        </p>
+                        <p class="ngxcp-warm-all-row" <?php echo $queued > 0 ? 'hidden' : ''; ?>>
+                            <button type="button" class="button" id="ngxcp-warm-all"><?php esc_html_e( 'Warm the whole site now', 'reqad-cache-purger' ); ?></button>
+                            <span id="ngxcp-warm-all-result"></span>
+                        </p>
+                        <p class="description"><?php esc_html_e( 'Warmed at the speed set above, on each cron run. This count updates by itself.', 'reqad-cache-purger' ); ?></p>
                     </td>
                 </tr>
                 <?php endif; ?>
@@ -797,10 +1020,15 @@ function ngxcp_settings_render() {
                         </p>
                     <?php else : ?>
                         <p><?php esc_html_e( 'WP-Cron runs on page visits. On a quiet site that means warming lags. For reliable warming, set DISABLE_WP_CRON and add a real cron job.', 'reqad-cache-purger' ); ?></p>
+                        <?php if ( ngxcp_can_edit_wp_config() ) : ?>
                         <p>
                             <button type="button" class="button" id="ngxcp-cron-setup"><?php esc_html_e( 'Set DISABLE_WP_CRON in wp-config.php', 'reqad-cache-purger' ); ?></button>
                             <span id="ngxcp-cron-setup-result"></span>
                         </p>
+                        <?php else : ?>
+                        <p class="description"><?php esc_html_e( 'Only a network admin can change wp-config.php. The line to add:', 'reqad-cache-purger' ); ?></p>
+                        <p><code>define( 'DISABLE_WP_CRON', true );</code></p>
+                        <?php endif; ?>
                     <?php endif; ?>
 
                     <?php if ( $cron_ok ) : ?>
@@ -817,7 +1045,15 @@ function ngxcp_settings_render() {
                             ?>
                         </p>
                     <?php else : ?>
-                        <p class="description"><?php esc_html_e( 'Then add this to your server crontab (every minute):', 'reqad-cache-purger' ); ?></p>
+                        <p class="description">
+                            <?php
+                            if ( $cron_disabled ) {
+                                esc_html_e( 'Add this to your server crontab (every minute):', 'reqad-cache-purger' );
+                            } else {
+                                esc_html_e( 'Then add this to your server crontab (every minute):', 'reqad-cache-purger' );
+                            }
+                            ?>
+                        </p>
                         <p><code>* * * * * <?php echo esc_html( $cron_cmds['wp'] ); ?></code></p>
                         <p class="description"><?php esc_html_e( 'Or, without WP-CLI:', 'reqad-cache-purger' ); ?></p>
                         <p><code>* * * * * <?php echo esc_html( $cron_cmds['curl'] ); ?></code></p>
@@ -857,12 +1093,22 @@ function ngxcp_settings_render() {
                     <?php else : ?>
                         <div id="ngxcp-pll-cookie-panel">
                         <p><?php esc_html_e( 'Polylang\'s pll_language cookie stops nginx from caching the first page of every visit.', 'reqad-cache-purger' ); ?></p>
+                        <?php if ( ngxcp_can_edit_wp_config() ) : ?>
                         <p style="margin:16px 0;">
                             <button type="button" class="button" id="ngxcp-pll-cookie"><?php esc_html_e( 'Turn off the Polylang cookie in wp-config.php', 'reqad-cache-purger' ); ?></button>
                             <span id="ngxcp-pll-cookie-result" style="margin-left:8px;"></span>
                         </p>
+                        <?php endif; ?>
                         <p class="description"><?php esc_html_e( 'The language then comes from the URL only. Keep the cookie if a page with no language in its URL has to remember the visitor\'s choice.', 'reqad-cache-purger' ); ?></p>
-                        <p class="description" style="margin-top:12px;"><?php esc_html_e( 'Or add this line to wp-config.php by hand:', 'reqad-cache-purger' ); ?></p>
+                        <p class="description" style="margin-top:12px;">
+                            <?php
+                            if ( ngxcp_can_edit_wp_config() ) {
+                                esc_html_e( 'Or add this line to wp-config.php by hand:', 'reqad-cache-purger' );
+                            } else {
+                                esc_html_e( 'Only a network admin can change wp-config.php. The line to add:', 'reqad-cache-purger' );
+                            }
+                            ?>
+                        </p>
                         <p><code>define( 'PLL_COOKIE', false );</code></p>
                         </div>
                     <?php endif; ?>
@@ -884,6 +1130,10 @@ function ngxcp_settings_render() {
             <div id="ngxcp-cache-test-result"></div>
         </div>
 	</div>
+
+        <hr />
+
+        <?php ngxcp_db_render(); ?>
     </div>
     <?php
 }

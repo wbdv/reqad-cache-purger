@@ -7,9 +7,10 @@ publish, update, trash and delete, or site-wide from a button in the admin bar.
 
 It works with nothing configured: the plugin sends an HTTP request to a `/purge`
 location that Nginx handles, and the caching policy lives entirely in your Nginx
-configuration. An optional Settings page adds page optimization, a background
-cache warmer, a purge-endpoint override and a cache self-test - all of which you
-can ignore.
+configuration. An optional Settings page adds page optimization, a list of pages
+never to cache, a background cache warmer that can preload the whole site,
+database cleanup, a purge-endpoint override and a cache self-test - all of which
+you can ignore.
 
 ![The Settings page](assets/screenshot-1.png)
 
@@ -24,6 +25,7 @@ can ignore.
 - [Verifying it works](#verifying-it-works)
 - [What gets purged, and when](#what-gets-purged-and-when)
 - [Page optimization](#page-optimization)
+- [Never cache, warming and database cleanup](#never-cache-warming-and-database-cleanup)
 - [Filters](#filters)
 - [Purging behind a proxy or Cloudflare](#purging-behind-a-proxy-or-cloudflare)
 - [Other caching plugins](#other-caching-plugins)
@@ -286,7 +288,8 @@ nobody has requested yet, and the plugin treats it as success.
 |---|---|
 | Admin-bar **Purge Nginx Cache** | Everything, in one wildcard request |
 | Post/page updated | Its permalink, the home page, its post type archive, its public taxonomy archives |
-| Post/page published, unpublished or trashed, or a published one moved to other categories/tags | Everything (see below) |
+| Post/page published, unpublished or trashed, or a published one moved to other categories/tags or given another date or order | Everything (see below) |
+| Published post/page given a new address (slug, parent) | The old address too |
 | Product saved (WooCommerce) | The above, plus the shop page |
 | Post permanently deleted | Same set as above |
 | Term created or edited (any public taxonomy) | Its archive and the home page |
@@ -303,7 +306,7 @@ page: a posts, portfolio or products grid built with Elementor, Avada or a Query
 Loop block, a "recent posts" widget, related items. Nothing tells which pages
 those are, so the whole cache goes. Edits of an item that stays published (and
 keeps its categories) purge only its own paths. Sites that publish many times a
-day can uncheck *Settings → Purging → New or removed content*; then publishing
+day can uncheck *Settings → Caching and purging → New or removed content*; then publishing
 purges the same paths as an edit. The `ngxcp_purge_all_on_publish` filter wins
 over the setting.
 
@@ -319,8 +322,11 @@ in, and purges the cache when saved.
 
 | Option | What it does |
 |---|---|
-| **Delay JavaScript** | Scripts are not downloaded or run until the visitor scrolls, taps, presses a key or moves the mouse; then they run in page order, and `DOMContentLoaded` / `load` handlers still fire. A *Do not delay* box takes parts of file names or inline code, one per line. |
+| **Delay JavaScript** | Scripts are not downloaded or run until the visitor scrolls, taps, presses a key or moves the mouse; then they run in page order, and `DOMContentLoaded` / `load` handlers still fire. A *Do not delay* box takes parts of file names or inline code, one per line. Use with caution and test the site: sliders and animations on the first screen often stay still until the visitor moves, so turning it on asks for confirmation first. |
 | **Defer JavaScript** | External scripts get `defer`. Inline scripts after the first deferred one are deferred too (as `data:` URLs), so code that needs jQuery still runs after it. With Delay on, this applies to the scripts kept out of the delay. |
+| **Minify** | Pages load minified copies of the site's own CSS and JavaScript files, saved in `wp-content/cache/ngxcp/min/` under names that change with the file, so browsers can keep them for ever. Files that are minified already are left alone, and so are scripts that work out their own address (webpack bundles). JavaScript keeps its line breaks, so code relying on automatic semicolons still works. Relative `url()`s in CSS are made absolute. A *Do not minify* box takes parts of file names. |
+| **Unused CSS** | Each of the site's own stylesheets is cut down to the rules the page can use and put in the page in its place, so the page shows without waiting for CSS files. The full files then load in their original place after the page has loaded (the default), at the visitor's first interaction, or never. A rule is kept when every class, id, tag and attribute name its selector needs appears as a word in the page or in the page's own JavaScript files; fonts, `@import` and anything not understood are always kept. An *Always keep* box takes classes or their beginnings (`menu-open`, `slick-`), or CSS file names to keep whole. |
+| **Lazy load** | Images and iframes get `loading="lazy"`, so the browser loads them when the visitor scrolls near them; no script is added. WordPress does this for images in post content only; this covers the theme, widgets and page builders too. The first images of the page (3 by default: the logo and the main image) load at once, and a `loading="lazy"` on them is removed. *YouTube* gives each YouTube iframe a `srcdoc` with the video's image and a play button: the player (about 1 MB of scripts) loads only when clicked, and the iframe and the theme's styles for it stay as they are. Left alone: images another lazy loader handles (`data-src`, `data-lazy` and similar), `fetchpriority="high"`, `data-no-lazy`, `skip-lazy`, `no-lazy`, and YouTube players that play by themselves or that a script controls (`autoplay`, `enablejsapi`). A *Do not lazy load* box takes parts of the tag. |
 | **Google Fonts** | The Google Fonts CSS and woff2 files are downloaded by a background job into `wp-content/cache/ngxcp/fonts/`; once there, the cache is purged and pages link to the local copy. The preconnect / dns-prefetch hints to Google are dropped. |
 | **Remove** | The emoji script, the embed script, Dashicons for visitors (also when ThickBox asks for it) and jQuery Migrate. |
 
@@ -335,7 +341,55 @@ Things to know:
   Add more with the `ngxcp_delay_js_css` filter.
 - Content that only JavaScript draws (sliders, some tabs) appears at the first
   interaction. Add those scripts to *Do not delay* if they are above the fold.
+- Minified copies are made while a page is built, at most 2 seconds' worth per
+  page. A page built before all its copies were ready is sent with
+  `X-Accel-Expires: 0`, so nginx does not keep it (unless
+  `fastcgi_ignore_headers` lists that header) and the next visit builds it
+  again. Copies are never deleted on purge (a cached page may still link to
+  one); a daily job removes copies no page has used for 30 days.
+- Unused CSS keeps classes that scripts add later for common cases (state
+  classes like `active` / `open` / `is-*`, the WooCommerce mini cart and notices,
+  Swiper / Slick / Owl, lightboxes, Elementor popups, Contact Form 7 messages).
+  It reads each stylesheet once and keeps the parsed rules in
+  `wp-content/cache/ngxcp/ucss/`, cleaned up like the minified copies (so PHP
+  must be able to write there directly); a 2-second budget per page build and
+  `X-Accel-Expires: 0` work as for minifying. Stylesheets with
+  `data-no-optimize` or `data-ngxcp-keepcss`, `media="print"` and other hosts are
+  left alone. With *never*, check menus, popups, the cart and forms first.
 - Uninstalling the plugin deletes `wp-content/cache/ngxcp/`.
+
+---
+
+## Never cache, warming and database cleanup
+
+**Never cache** (*Settings → Caching and purging*). One address per line: a path
+as in the address bar (`/contact/`) or a full URL; a line ending in `*` also
+covers everything under it (`/events/*`). A trailing slash and letter case do
+not matter. Matching pages are sent with `X-Accel-Expires: 0`, so nginx does not
+keep them, with no change to the vhost (unless `fastcgi_ignore_headers` lists
+that header). The warmer skips them. Changing the list purges everything.
+
+**Cache warming** (*Settings → Cache warming*, off by default, needs a working
+cron). Purged URLs are fetched again in the background, as an anonymous visitor,
+so the next real visitor gets a `HIT`. After a full purge it warms either the
+home page and the newest posts (15 by default), or the whole site - every
+published page, post, product and other public item, the post type archives and
+the category and tag pages that have items (up to 5,000 URLs, the
+`ngxcp_warm_site_max_urls` filter). The home page and newest posts go first
+either way. *Pages per minute* (5 by default, up to 60) sets the pace; a run
+stops after 50 seconds and two runs never overlap. The *Queue* row shows how
+many URLs are waiting and about how long they will take, and updates itself
+every 30 seconds. When the queue is empty, *Warm the whole site now* queues
+everything at once, for example after turning the warmer on.
+
+**Database cleanup** (its own box at the bottom of the settings page). Counts and
+deletes post revisions, auto-drafts older than a day, trashed posts, spam and
+trashed comments, and expired transients. Tick the ones to delete and press
+*Delete selected*: after one confirmation they are cleaned one after another and
+each row is marked done (or with a cross) as it finishes. Items go through WordPress's own delete functions, so their meta,
+terms and comments go with them; each request stops after about 20 seconds and
+the page asks again until none are left. None of these items is shown to
+visitors, so nothing is purged while it runs. It cannot be undone: have a backup.
 
 ---
 
@@ -425,6 +479,46 @@ add_filter( 'ngxcp_delay_js_exclude', function ( $lines ) {
     return $lines;
 } );
 ```
+
+**`ngxcp_minify_exclude`** - the minify exclusion lines (parts of a `<link>` or
+`<script>` tag), on top of the Settings box. `ngxcp_minify_time_budget` (seconds
+per page build, default 2) and `ngxcp_minify_keep` (seconds an unused copy is
+kept, default 30 days) tune the rest:
+
+```php
+add_filter( 'ngxcp_minify_exclude', function ( $lines ) {
+    $lines[] = 'my-plugin/assets/';
+    return $lines;
+} );
+```
+
+**`ngxcp_unused_css_keep`** - class and id beginnings that Unused CSS always
+keeps (the built-in list plus the Settings box). `ngxcp_unused_css_exclude`
+(parts of a `<link>` tag that keep a stylesheet whole) and
+`ngxcp_unused_css_time_budget` (seconds per page build, default 2) tune the rest:
+
+```php
+add_filter( 'ngxcp_unused_css_keep', function ( $keep ) {
+    $keep[] = 'my-popup-';
+    return $keep;
+} );
+```
+
+**`ngxcp_lazy_load_exclude`** - the lazy load exclusion lines (parts of an
+`<img>` or `<iframe>` tag), the built-in ones and the Settings box.
+
+**`ngxcp_cache_exclude`** - the *Never cache* rules, each
+`array( 'path' => '/contact/', 'prefix' => false )`:
+
+```php
+add_filter( 'ngxcp_cache_exclude', function ( $rules ) {
+    $rules[] = array( 'path' => '/live-prices/', 'prefix' => true );
+    return $rules;
+} );
+```
+
+**`ngxcp_warm_site_paths`** and **`ngxcp_warm_site_max_urls`** - the paths queued
+when the whole site is warmed, and their most (default 5,000).
 
 **`ngxcp_delay_js_css`** - CSS added to pages whose scripts are delayed, to show
 content that a script would otherwise reveal:
@@ -590,6 +684,24 @@ the cached location.
 **The whole site goes stale after one edit, or edits show up nowhere.** Almost
 always `$uri` instead of `$request_uri` in the cache key.
 
+**A menu, popup or slider looks wrong with Unused CSS on.** Its classes are added
+by a script the page does not load at first. Add the class or its beginning to
+*Always keep*; to find it, compare the page with `?ngxcp_nooptimize=1` in the
+browser's inspector.
+
+**Images in a slider show late or with the wrong height with Lazy load on.** The
+slider measures its images before they load. Add a class of the slider or the
+file name to *Do not lazy load*, or raise *Load the first ... images*.
+
+**A page on *Never cache* still shows `HIT`.** The vhost's
+`fastcgi_ignore_headers` lists `X-Accel-Expires`; take it out of that line.
+
+**The self-test says a page sets `PHPSESSID`.** A plugin starts a PHP session
+for every visitor, and Nginx never caches a page that sets a cookie. The test
+names the plugin and the file and line that call `session_start()`: change that
+plugin's setting, or ask its author to start the session only where it is
+needed.
+
 **Nothing happens at all.** Enable `WP_DEBUG` and `WP_DEBUG_LOG`; every attempt
 is written to `wp-content/debug.log` prefixed with `NGXCP:`, including the URL and
 the HTTP status.
@@ -606,6 +718,34 @@ the original authors for the starting point.
 ---
 
 ## Changelog
+
+### 1.3.0
+
+* **Minify CSS and JavaScript.** Minified copies live in
+  `wp-content/cache/ngxcp/min/` beside the originals and are removed after 30
+  days unused, so cached pages that still point at them keep working.
+* **Unused CSS.** Each page gets only the CSS rules it uses inline; the full
+  files load after the page (or on interaction, or never). *Always keep* holds
+  classes that scripts add later.
+* **Lazy load.** Native `loading="lazy"` on images and iframes, the first images
+  of each page left eager, and a click-to-play facade for YouTube embeds. See
+  the `ngxcp_lazy_load_exclude` filter.
+* **Never cache.** Addresses (or prefixes ending in `*`) answered with
+  `X-Accel-Expires: 0`; see the `ngxcp_cache_exclude` filter.
+* **Whole-site preload.** After a full purge the warmer can queue every page,
+  post, product and term archive (`ngxcp_warm_site_paths`,
+  `ngxcp_warm_site_max_urls`), at a set number of pages a minute. The Queue row
+  shows what is left and refreshes itself.
+* **Database cleanup.** Revisions, old auto-drafts, trashed posts, spam and
+  trashed comments and expired transients: tick, delete, and each kind is marked
+  done as it finishes. Nothing is purged while it runs.
+* **Session tracer.** When the self-test sees a `PHPSESSID` cookie it names the
+  plugin and the file and line that start the session.
+* A new date or menu order of a published item purges everything (lists sort by
+  them); a new address also purges the old one.
+* Delay JavaScript asks for confirmation, since first-screen sliders often stay
+  still until the visitor moves.
+* Multisite: the wp-config.php buttons need `manage_network_options`.
 
 ### 1.2.0
 

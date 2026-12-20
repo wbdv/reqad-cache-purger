@@ -1,7 +1,8 @@
 <?php
 /**
  * Page optimization: delay JavaScript, defer JavaScript, host Google Fonts
- * locally, and remove WordPress extras visitors do not need.
+ * locally, and remove WordPress extras visitors do not need. Minify, unused
+ * CSS and lazy load have their own files.
  *
  * Other page caches have to be off next to nginx's cache, and most of them
  * are where sites got these optimizations from. Everything here is off by
@@ -19,7 +20,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Settings that change the HTML of every page: a change purges everything.
+ * Settings that change the HTML of every page, or which pages are cached:
+ * a change purges everything.
  *
  * @return string[]
  */
@@ -34,6 +36,19 @@ function ngxcp_opt_keys() {
         'opt_no_embeds',
         'opt_no_dashicons',
         'opt_no_jquery_migrate',
+        'opt_minify_css',
+        'opt_minify_js',
+        'opt_minify_exclude',
+        'opt_ucss',
+        'opt_ucss_keep',
+        'opt_ucss_full',
+        'opt_lazy_img',
+        'opt_lazy_iframe',
+        'opt_lazy_youtube',
+        'opt_lazy_skip',
+        'opt_lazy_exclude',
+        // Not the HTML, but which pages are cached: a change purges as well.
+        'cache_exclude',
     );
 }
 
@@ -166,7 +181,8 @@ function ngxcp_opt_drop_jquery_migrate() {
  */
 function ngxcp_opt_start_buffer() {
     $o = ngxcp_get_options();
-    if ( ! $o['opt_delay_js'] && ! $o['opt_defer_js'] && ! $o['opt_local_fonts'] ) {
+    if ( ! $o['opt_delay_js'] && ! $o['opt_defer_js'] && ! $o['opt_local_fonts'] && ! $o['opt_minify_css'] && ! $o['opt_minify_js'] && ! $o['opt_ucss']
+        && ! $o['opt_lazy_img'] && ! $o['opt_lazy_iframe'] && ! $o['opt_lazy_youtube'] ) {
         return;
     }
     if ( ! ngxcp_opt_applies() ) {
@@ -205,8 +221,19 @@ function ngxcp_opt_process( $html, array $o ) {
     if ( $o['opt_local_fonts'] ) {
         $html = ngxcp_opt_local_fonts( $html );
     }
+    if ( $o['opt_lazy_img'] || $o['opt_lazy_iframe'] || $o['opt_lazy_youtube'] ) {
+        $html = ngxcp_opt_lazy_load( $html, $o );
+    }
+    // Before the scripts are rewritten: it reads their words as they are.
+    if ( $o['opt_ucss'] ) {
+        $html = ngxcp_opt_unused_css( $html, $o );
+    }
     if ( $o['opt_delay_js'] || $o['opt_defer_js'] ) {
         $html = ngxcp_opt_scripts( $html, $o );
+    }
+    // After the scripts: their exclusions match the original file names.
+    if ( $o['opt_minify_css'] || $o['opt_minify_js'] ) {
+        $html = ngxcp_opt_minify_assets( $html, $o );
     }
     return $html;
 }

@@ -4,7 +4,7 @@ Tags: nginx, cache, purge, fastcgi, woocommerce
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: GPL-2.0+
 License URI: http://www.gnu.org/licenses/gpl-2.0.txt
 
@@ -19,7 +19,8 @@ and purges the affected pages by itself whenever content changes.
 It works with nothing configured: the plugin sends an HTTP request to a `/purge`
 location that Nginx handles, and the caching policy itself lives entirely in
 your Nginx configuration. A Settings page exists for the optional extras - page
-optimization, a background cache warmer, a purge-endpoint override for sites
+optimization, pages that are never cached, a background cache warmer that can
+preload the whole site, database cleanup, a purge-endpoint override for sites
 behind a proxy, and a cache self-test - but you can ignore all of it.
 
 **What it purges**
@@ -28,11 +29,13 @@ behind a proxy, and a cache self-test - but you can ignore all of it.
 * A post or page updated - its permalink, the home page, its post type archive
   and its public taxonomy archives.
 * A post or page published, unpublished or trashed, or a published one moved to
-  other categories or tags - the entire cache, because any page may list it (a
+  other categories or tags or given another date or order - the entire cache, because any page may list it (a
   posts or products grid, a "recent posts" widget). Sites that publish many
-  times a day can turn this off under Settings > Purging; then only the pages
+  times a day can turn this off under Settings > Caching and purging; then only the pages
   above are purged.
 * A WooCommerce product - the above, plus the shop page.
+* A published post or page given a new address (slug or parent) - the old
+  address too.
 * A term created, edited or deleted in any public taxonomy - its archive and the
   home page.
 
@@ -47,13 +50,35 @@ apply to visitors only: logged-in users see pages unchanged.
 
 * Delay JavaScript - scripts load at the visitor's first scroll, tap, key press
   or mouse move, in their original order. A box lists the scripts to leave alone.
+  Use with caution and test your site: sliders and animations on the first
+  screen often stay still until the visitor moves.
 * Defer JavaScript - scripts run after the page is parsed, inline scripts
   included, so code that needs jQuery still finds it.
+* Minify CSS and JavaScript - pages load smaller copies of the site's own
+  files, made once and kept in wp-content/cache/ngxcp/min.
+* Unused CSS - each page carries only the CSS it uses, so it shows without
+  waiting for CSS files. The full files load after the page (or never).
+* Lazy load - images and iframes load when the visitor scrolls near them,
+  by the browser itself, with no script. The first images of the page (the logo
+  and the main image) load at once. YouTube videos can show their image and load
+  the player only when clicked.
 * Google Fonts - downloaded in the background and served from this site.
 * Remove the emoji script, the embed script, Dashicons for visitors and
   jQuery Migrate.
 
 Add `?ngxcp_nooptimize=1` to any address to see the page without them.
+
+**More tools**
+
+* Never cache - a list of addresses Nginx should not keep (`/contact/`, or
+  `/events/*` for everything under it). No change to the Nginx configuration.
+* Cache warming - purged pages are fetched again in the background, so visitors
+  find them cached. After a full purge it warms the home page and the newest
+  posts, or the whole site (preload): every page, post, product and category,
+  at a set number of pages a minute.
+* Database cleanup - deletes post revisions, old auto-drafts, trashed posts,
+  spam and trashed comments, and expired transients: tick what to delete and
+  each one is marked done as it finishes.
 
 **Requirements**
 
@@ -206,6 +231,25 @@ Add part of the script's file name, or a word from the inline script, to the
 "Do not delay" box under Settings > Page optimization, one per line. To compare,
 open the page in a private window with `?ngxcp_nooptimize=1` added to the address.
 
+= Something looks wrong with Unused CSS on. =
+
+Usually a menu, popup or slider whose classes a script adds later. Add the class,
+or its beginning (for example `menu-open` or `slick-`), to the "Always keep" box,
+or the name of a CSS file to keep that file whole. With "after the page has
+loaded" chosen, such styles still arrive a moment later.
+
+= Images in a slider show late or with the wrong height with Lazy load on. =
+
+Some sliders measure their images before they have loaded. Add part of the
+image tag (a class name of the slider, or the file name) to the "Do not lazy
+load" box, or raise "Load the first ... images".
+
+= How do I keep one page out of the cache? =
+
+Add its address to "Never cache" under Settings > Caching and purging. The page
+is sent with `X-Accel-Expires: 0`, so Nginx does not keep it, unless the vhost's
+`fastcgi_ignore_headers` lists that header.
+
 = Polylang pages are never cached. =
 
 Polylang sets a `pll_language` cookie on the first visit, and Nginx does not
@@ -227,6 +271,29 @@ core already knows: `add_header X-Cache-Status $upstream_cache_status always;`.
 1. The Settings page: purging, page optimization, cache warming, purge-endpoint override, WP-Cron helper and one-click cache self-test.
 
 == Changelog ==
+
+= 1.3.0 =
+* New: Minify CSS and JavaScript. Minified copies are kept beside the
+  originals and old ones are removed after 30 days unused.
+* New: Unused CSS - each page gets only the CSS rules it uses, and the full
+  files load after the page. An "Always keep" box keeps classes added by
+  scripts (menus, popups, sliders).
+* New: Lazy load for images and iframes, with the browser's own loading="lazy"
+  (no script). The first images of each page still load at once, and YouTube
+  videos show their picture until clicked.
+* New: Never cache - a list of addresses Nginx should never cache.
+* New: Cache warming can preload the whole site after a full purge, at a set
+  number of pages a minute. The Queue row shows what is left and updates by
+  itself; "Warm the whole site now" starts it by hand.
+* New: Database cleanup - tick post revisions, old auto-drafts, trashed posts,
+  spam and trashed comments or expired transients and delete them in one go.
+* The self-test names the plugin and the file that starts a PHP session
+  (PHPSESSID cookie), which stops Nginx from caching.
+* Changing the date or order of a published item purges the whole cache, as
+  lists sort by them. Changing its address also purges the old address.
+* Delay JavaScript asks for confirmation: sliders on the first screen often
+  stay still until the visitor moves.
+* Multisite: the wp-config.php buttons are for network admins only.
 
 = 1.2.0 =
 * New: Page optimization settings - delay or defer JavaScript, serve Google
@@ -328,6 +395,10 @@ core already knows: `add_header X-Cache-Status $upstream_cache_status always;`.
   WooCommerce product and product-category purging.
 
 == Upgrade Notice ==
+
+= 1.3.0 =
+Adds minify, unused CSS, lazy load, Never cache, whole-site preload and
+database cleanup. All off by default.
 
 = 1.2.0 =
 Publishing or unpublishing content now purges the whole cache by default

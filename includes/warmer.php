@@ -12,9 +12,12 @@
  *    writers safe without locking.
  *  - The worker drains the queue in small batches on a cron tick, so one run
  *    never fires dozens of blocking HTTP requests.
- *  - A full purge (/*) does NOT warm the whole sitemap - that would be a
- *    self-inflicted load spike. It warms a bounded set: the home page plus the
- *    most recent posts, capped by the warm_max_urls setting.
+ *  - After a full purge (/*) it warms, by the warm_mode setting, either a
+ *    bounded set (the home page plus the most recent posts, capped by
+ *    warm_max_urls) or the whole site: every published page, post, product
+ *    and term archive. The whole site is queued from cron, and the queue is
+ *    drained at warm_per_minute URLs a minute, so it never becomes a load
+ *    spike; the bounded set goes first either way.
  *  - Fetches go through the same endpoint resolution as purges, so behind a
  *    proxy the localhost target warms nginx directly (see ngxcp_purge_endpoint).
  *
@@ -27,7 +30,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 const NGXCP_WARM_CRON      = 'ngxcp_warm_event';
 const NGXCP_WARM_SCHEDULE  = 'ngxcp_minute';
-const NGXCP_WARM_BATCH     = 5;   // URLs warmed per cron tick.
+const NGXCP_WARM_FILL      = 'ngxcp_warm_fill';
 const NGXCP_WARM_DB_VERSION = 1;
 
 /**
@@ -131,7 +134,8 @@ function ngxcp_warm_is_cacheable_path( $path ) {
             return false;
         }
     }
-    return true;
+    // Pages on the "Never cache" list are not kept by nginx.
+    return ! ngxcp_cache_excluded( $path );
 }
 
 /**
@@ -162,14 +166,31 @@ function ngxcp_warm_enqueue( $path ) {
 }
 
 /**
- * Enqueue several paths.
+ * Enqueue several paths, a hundred rows per query.
  *
  * @param string[] $paths
+ * @return int Paths offered (duplicates included).
  */
 function ngxcp_warm_enqueue_bulk( $paths ) {
-    foreach ( (array) $paths as $path ) {
-        ngxcp_warm_enqueue( $path );
+    if ( ! ngxcp_warm_enabled() ) {
+        return 0;
     }
+    $paths = array_values( array_unique( array_filter( (array) $paths, 'ngxcp_warm_is_cacheable_path' ) ) );
+    global $wpdb;
+    $table = ngxcp_warm_table();
+    $now   = time();
+    foreach ( array_chunk( $paths, 100 ) as $chunk ) {
+        $rows = array();
+        $args = array();
+        foreach ( $chunk as $path ) {
+            $rows[] = '(%s, %s, %d)';
+            array_push( $args, md5( $path ), $path, $now );
+        }
+        // Table name from $wpdb->prefix; one placeholder group per row, values prepared.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$table} (url_hash, path, added_at) VALUES " . implode( ',', $rows ), $args ) );
+    }
+    return count( $paths );
 }
 // Every single-URL purge offers its path to the warmer (no-op if disabled).
 add_action( 'ngxcp_purged_path', 'ngxcp_warm_enqueue', 10, 1 );
@@ -177,6 +198,7 @@ add_action( 'ngxcp_purged_path', 'ngxcp_warm_enqueue', 10, 1 );
 /**
  * After a full purge: the per-URL queue is meaningless, so empty it and instead
  * queue a bounded, high-value set - the home page and the most recent posts.
+ * With "the whole site" chosen, the rest is queued after them from cron.
  */
 function ngxcp_warm_after_full_purge() {
     if ( ! ngxcp_warm_enabled() ) {
@@ -212,8 +234,114 @@ function ngxcp_warm_after_full_purge() {
     }
 
     ngxcp_warm_enqueue_bulk( array_unique( $paths ) );
+
+    if ( 'all' === ngxcp_get_option( 'warm_mode' ) && ! wp_next_scheduled( NGXCP_WARM_FILL ) ) {
+        wp_schedule_single_event( time(), NGXCP_WARM_FILL );
+    }
 }
 add_action( 'ngxcp_purged_all', 'ngxcp_warm_after_full_purge', 10, 0 );
+
+/**
+ * Queue the whole site: the home page, every published item of the public
+ * post types (pages first, then the newest of the rest), the post type
+ * archives and the term archives that have items. Paths already queued stay
+ * where they are.
+ *
+ * @return int Paths offered.
+ */
+function ngxcp_warm_fill() {
+    if ( ! ngxcp_warm_enabled() ) {
+        return 0;
+    }
+    /**
+     * Filters the most URLs queued for the whole site.
+     *
+     * @param int $max
+     */
+    $max   = max( 1, (int) apply_filters( 'ngxcp_warm_site_max_urls', 5000 ) );
+    $paths = array( '/' );
+
+    $types = array();
+    foreach ( get_post_types( array( 'public' => true ), 'names' ) as $type ) {
+        if ( 'attachment' !== $type && is_post_type_viewable( $type ) ) {
+            $types[] = $type;
+        }
+    }
+
+    // Pages, then everything else newest first.
+    $groups = array();
+    if ( in_array( 'page', $types, true ) ) {
+        $groups[] = array( array( 'page' ), 'menu_order', 'ASC' );
+    }
+    $rest = array_values( array_diff( $types, array( 'page' ) ) );
+    if ( $rest ) {
+        $groups[] = array( $rest, 'date', 'DESC' );
+    }
+    foreach ( $groups as $group ) {
+        for ( $page = 1; count( $paths ) < $max; $page++ ) {
+            $posts = get_posts(
+                array(
+                    'post_type'              => $group[0],
+                    'post_status'            => 'publish',
+                    'orderby'                => $group[1],
+                    'order'                  => $group[2],
+                    'posts_per_page'         => 200,
+                    'paged'                  => $page,
+                    'no_found_rows'          => true,
+                    'update_post_meta_cache' => false,
+                    'lang'                   => '', // Polylang: every language.
+                )
+            );
+            if ( ! $posts ) {
+                break;
+            }
+            foreach ( $posts as $post ) {
+                $paths[] = (string) wp_parse_url( (string) get_permalink( $post ), PHP_URL_PATH );
+            }
+        }
+    }
+
+    foreach ( $rest as $type ) {
+        $link = get_post_type_archive_link( $type );
+        if ( $link ) {
+            $paths[] = (string) wp_parse_url( $link, PHP_URL_PATH );
+        }
+    }
+
+    foreach ( get_taxonomies( array( 'public' => true ), 'names' ) as $taxonomy ) {
+        if ( 'post_format' === $taxonomy || ! is_taxonomy_viewable( $taxonomy ) || count( $paths ) >= $max ) {
+            continue;
+        }
+        $terms = get_terms(
+            array(
+                'taxonomy'   => $taxonomy,
+                'hide_empty' => true,
+                'number'     => $max,
+                'lang'       => '',
+            )
+        );
+        if ( is_wp_error( $terms ) ) {
+            continue;
+        }
+        foreach ( $terms as $term ) {
+            $link = get_term_link( $term );
+            if ( ! is_wp_error( $link ) ) {
+                $paths[] = (string) wp_parse_url( $link, PHP_URL_PATH );
+            }
+        }
+    }
+
+    /**
+     * Filters the paths queued when the whole site is warmed.
+     *
+     * @param string[] $paths
+     */
+    $paths = (array) apply_filters( 'ngxcp_warm_site_paths', array_slice( array_values( array_unique( $paths ) ), 0, $max ) );
+    $count = ngxcp_warm_enqueue_bulk( $paths );
+    ngxcp_log( 'Warm: whole site queued, ' . $count . ' URLs.' );
+    return $count;
+}
+add_action( NGXCP_WARM_FILL, 'ngxcp_warm_fill' );
 
 /**
  * Fetch one URL so nginx caches it. Anonymous GET, no cookies, through the same
@@ -258,12 +386,38 @@ function ngxcp_warm_fetch( $path ) {
 }
 
 /**
- * Cron worker: warm one batch and delete those rows.
+ * URLs warmed per cron run (Settings > "Pages per minute").
+ *
+ * @return int
+ */
+function ngxcp_warm_batch() {
+    return min( 60, max( 1, (int) ngxcp_get_option( 'warm_per_minute' ) ) );
+}
+
+/**
+ * Cron worker: warm one batch and delete those rows. A run that is still
+ * going (a slow site, many URLs a minute) keeps the next one out.
  */
 function ngxcp_warm_run() {
     if ( ! ngxcp_warm_enabled() ) {
         return;
     }
+    $lock = (int) get_option( 'ngxcp_warm_lock', 0 );
+    if ( $lock && time() - $lock < 300 ) {
+        return;
+    }
+    update_option( 'ngxcp_warm_lock', time(), false );
+    try {
+        ngxcp_warm_run_batch();
+    } finally {
+        delete_option( 'ngxcp_warm_lock' );
+    }
+}
+
+/**
+ * Warm one batch, for at most 50 seconds.
+ */
+function ngxcp_warm_run_batch() {
     global $wpdb;
     $table = ngxcp_warm_table();
 
@@ -271,14 +425,18 @@ function ngxcp_warm_run() {
     // object-cacheable.
     // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
     $rows = $wpdb->get_results(
-        $wpdb->prepare( "SELECT id, path FROM {$table} ORDER BY id ASC LIMIT %d", NGXCP_WARM_BATCH )
+        $wpdb->prepare( "SELECT id, path FROM {$table} ORDER BY id ASC LIMIT %d", ngxcp_warm_batch() )
     );
     if ( empty( $rows ) ) {
         return;
     }
 
-    $ids = array();
+    $start = time();
+    $ids   = array();
     foreach ( $rows as $row ) {
+        if ( time() - $start > 50 ) {
+            break;
+        }
         ngxcp_warm_fetch( $row->path );
         $ids[] = (int) $row->id;
     }

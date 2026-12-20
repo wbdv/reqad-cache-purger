@@ -3,7 +3,7 @@
  * Plugin Name: Reqad Cache Purger for Nginx
  * Plugin URI:  https://github.com/wbdv/reqad-cache-purger
  * Description: Manages Nginx FastCGI cache for WordPress with global and automatic purging for posts, pages, and WooCommerce products/categories.
- * Version:     1.2.0
+ * Version:     1.3.0
  * Author:      Webdev
  * Author URI:  https://www.webdev.ro
  * License:     GPL-2.0+
@@ -15,15 +15,23 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Exit if accessed directly.
 }
 
-define( 'NGXCP_VERSION', '1.2.0' );
+define( 'NGXCP_VERSION', '1.3.0' );
 define( 'NGXCP_URL', plugin_dir_url( __FILE__ ) );
 
+// First: on a self-test trace request it has to wrap the session handler
+// before the other plugin code runs.
+require_once __DIR__ . '/includes/session-trace.php';
 require_once __DIR__ . '/includes/options.php';
 require_once __DIR__ . '/includes/compat.php';
 require_once __DIR__ . '/includes/warmer.php';
 require_once __DIR__ . '/includes/optimize.php';
+require_once __DIR__ . '/includes/minify.php';
+require_once __DIR__ . '/includes/unused-css.php';
+require_once __DIR__ . '/includes/lazy-load.php';
+require_once __DIR__ . '/includes/exclude.php';
 if ( is_admin() ) {
     require_once __DIR__ . '/includes/settings.php';
+    require_once __DIR__ . '/includes/db-cleanup.php';
 }
 
 /**
@@ -46,6 +54,8 @@ function ngxcp_deactivate() {
     if ( $timestamp ) {
         wp_unschedule_event( $timestamp, NGXCP_WARM_CRON );
     }
+    wp_clear_scheduled_hook( 'ngxcp_min_gc' );
+    wp_clear_scheduled_hook( NGXCP_WARM_FILL );
 }
 register_deactivation_hook( __FILE__, 'ngxcp_deactivate' );
 
@@ -484,6 +494,48 @@ function ngxcp_purge_on_transition_post_status( $new_status, $old_status, $post 
     }
 }
 add_action( 'transition_post_status', 'ngxcp_purge_on_transition_post_status', 10, 3 );
+
+/**
+ * A published item changed its date, order or address. Runs after
+ * ngxcp_purge_on_transition_post_status(), which purged its current paths.
+ *
+ * - New address (slug, parent or a date in the permalink): the old address
+ *   keeps serving the old page from cache, so purge it too.
+ * - New date or order: the item moves within every list that sorts by them,
+ *   so purge the whole cache, under the same setting as publishing.
+ *
+ * @param int     $post_id
+ * @param WP_Post $post_after
+ * @param WP_Post $post_before
+ */
+function ngxcp_purge_on_post_updated( $post_id, $post_after, $post_before ) {
+    if ( wp_is_post_revision( $post_id ) || ! is_post_type_viewable( $post_after->post_type ) ) {
+        return;
+    }
+    // Appearing or going away is handled by the status change.
+    $public = array( 'publish', 'future' );
+    if ( ! in_array( $post_before->post_status, $public, true ) || ! in_array( $post_after->post_status, $public, true ) ) {
+        return;
+    }
+    if ( ngxcp_everything_purged() ) {
+        return;
+    }
+
+    $moved = $post_after->post_date !== $post_before->post_date || (int) $post_after->menu_order !== (int) $post_before->menu_order;
+    if ( $moved && ngxcp_purge_all_on_publish( $post_after, $post_after->post_status, $post_before->post_status ) ) {
+        ngxcp_log( 'Post ' . $post_id . ' changed date or order. Purging everything.' );
+        ngxcp_purge_everything( $post_after->post_type . ' date' );
+        return;
+    }
+
+    $old = (string) wp_parse_url( (string) get_permalink( $post_before ), PHP_URL_PATH );
+    $new = (string) wp_parse_url( (string) get_permalink( $post_after ), PHP_URL_PATH );
+    if ( '' !== $old && $old !== $new ) {
+        ngxcp_log( 'Post ' . $post_id . ' moved from ' . $old . ' to ' . $new . '. Purging the old address.' );
+        ngxcp_purge_path( $old, $post_after->post_type, $post_id );
+    }
+}
+add_action( 'post_updated', 'ngxcp_purge_on_post_updated', 10, 3 );
 
 /**
  * Purge when a post is permanently deleted (transition_post_status does not fire).
