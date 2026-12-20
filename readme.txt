@@ -268,7 +268,10 @@ core already knows: `add_header X-Cache-Status $upstream_cache_status always;`.
 
 == Screenshots ==
 
-1. The Settings page: purging, page optimization, cache warming, purge-endpoint override, WP-Cron helper and one-click cache self-test.
+1. Caching and purging: purge everything on publish, the Never cache list, and the start of page optimization (delay and defer JavaScript).
+2. Page optimization: minify, unused CSS, lazy load, local Google Fonts and script cleanup.
+3. Cache warming: preload the whole site at a set number of pages a minute, with the queue updating by itself.
+4. Database cleanup: tick what to delete, then each kind is marked done as it finishes.
 
 == Changelog ==
 
