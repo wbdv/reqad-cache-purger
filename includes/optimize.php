@@ -659,12 +659,36 @@ function ngxcp_opt_settings_changed( $old, $new ) {
         $b = isset( $new[ $key ] ) ? $new[ $key ] : null;
         if ( $a != $b ) { // phpcs:ignore Universal.Operators.StrictComparisons.LooseNotEqual -- false and missing are the same.
             ngxcp_log( 'Page optimization settings changed. Purging everything.' );
-            ngxcp_purge_everything( 'optimization settings' );
+            ngxcp_opt_purged_notice( ngxcp_purge_everything( 'optimization settings' ) );
             return;
         }
     }
 }
 add_action( 'update_option_' . NGXCP_OPTION, 'ngxcp_opt_settings_changed', 10, 2 );
+
+/**
+ * Say on the settings page that the save purged the cache, so nobody purges it
+ * again by hand. WordPress adds its own "Settings saved." only when there is no
+ * other message, so this one replaces it.
+ *
+ * @param array|null $result From ngxcp_purge_everything().
+ */
+function ngxcp_opt_purged_notice( $result ) {
+    if ( ! is_array( $result ) || ! function_exists( 'add_settings_error' ) ) {
+        return; // Not an admin page (WP-CLI, for example).
+    }
+    if ( $result['success'] ) {
+        add_settings_error( 'general', 'settings_updated', __( 'Settings saved and the whole Nginx cache purged.', 'reqad-cache-purger' ), 'success' );
+        return;
+    }
+    add_settings_error(
+        'general',
+        'ngxcp_purge_failed',
+        /* translators: %s: error message */
+        sprintf( __( 'Settings saved, but the Nginx cache could not be purged: %s', 'reqad-cache-purger' ), esc_html( wp_html_excerpt( wp_strip_all_tags( $result['message'] ), 200, '…' ) ) ),
+        'warning'
+    );
+}
 
 /**
  * First save of the settings: the option is added, not updated.

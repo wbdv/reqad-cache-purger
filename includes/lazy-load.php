@@ -118,7 +118,9 @@ function ngxcp_lazy_add_attr( $attrs, $add ) {
  * button linking to the player, which then starts at once.
  *
  * Left as they are: playlists (videoseries), players a script controls (enablejsapi) and
- * videos that play by themselves (autoplay, usually backgrounds).
+ * videos that play by themselves (usually backgrounds). autoplay=1 alone is not
+ * enough for that: browsers block it in an iframe unless the video is muted or
+ * the iframe has allow="autoplay", and the visitor has to click anyway.
  *
  * @param string $attrs The iframe's attribute string.
  * @param array  $a     The same, parsed.
@@ -134,7 +136,9 @@ function ngxcp_lazy_youtube( $attrs, array $a ) {
     $id    = $m[2];
     $query = isset( $m[3] ) ? $m[3] : '';
     parse_str( $query, $q );
-    if ( ! empty( $q['enablejsapi'] ) || ! empty( $q['autoplay'] ) ) {
+    $allow = isset( $a['allow'] ) && is_string( $a['allow'] ) ? $a['allow'] : null;
+    $plays = ! empty( $q['autoplay'] ) && ( ! empty( $q['mute'] ) || false !== stripos( (string) $allow, 'autoplay' ) );
+    if ( ! empty( $q['enablejsapi'] ) || $plays ) {
         return $attrs;
     }
     $q['autoplay'] = '1';
@@ -155,7 +159,6 @@ function ngxcp_lazy_youtube( $attrs, array $a ) {
     $attrs = ngxcp_lazy_add_attr( $attrs, ' srcdoc="' . htmlspecialchars( $doc, ENT_QUOTES, 'UTF-8' ) . '"' );
 
     // The player starts at the click only when the iframe allows autoplay.
-    $allow = isset( $a['allow'] ) && is_string( $a['allow'] ) ? $a['allow'] : null;
     if ( null === $allow ) {
         $attrs = ngxcp_lazy_add_attr( $attrs, ' allow="autoplay; encrypted-media; picture-in-picture"' );
     } elseif ( false === stripos( $allow, 'autoplay' ) ) {

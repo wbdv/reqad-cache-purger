@@ -4,7 +4,7 @@ Tags: nginx, cache, purge, fastcgi, woocommerce
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPL-2.0+
 License URI: http://www.gnu.org/licenses/gpl-2.0.txt
 
@@ -275,6 +275,13 @@ core already knows: `add_header X-Cache-Status $upstream_cache_status always;`.
 
 == Changelog ==
 
+= 1.3.1 =
+* Improved: after saving the settings, the message says when the whole Nginx
+  cache was purged, or why it could not be.
+* Fixed: the YouTube option skipped videos with autoplay=1 even when the browser
+  would not let them start by themselves. They now show their picture until
+  clicked. Videos that can autoplay (mute=1 or allow="autoplay") are left alone.
+
 = 1.3.0 =
 * New: Minify CSS and JavaScript. Minified copies are kept beside the
   originals and old ones are removed after 30 days unused.
@@ -398,6 +405,10 @@ core already knows: `add_header X-Cache-Status $upstream_cache_status always;`.
   WooCommerce product and product-category purging.
 
 == Upgrade Notice ==
+
+= 1.3.1 =
+The settings page says when a save purged the cache, and the YouTube option
+works on more videos.
 
 = 1.3.0 =
 Adds minify, unused CSS, lazy load, Never cache, whole-site preload and

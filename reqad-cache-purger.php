@@ -3,7 +3,7 @@
  * Plugin Name: Reqad Cache Purger for Nginx
  * Plugin URI:  https://github.com/wbdv/reqad-cache-purger
  * Description: Manages Nginx FastCGI cache for WordPress with global and automatic purging for posts, pages, and WooCommerce products/categories.
- * Version:     1.3.0
+ * Version:     1.3.1
  * Author:      Webdev
  * Author URI:  https://www.webdev.ro
  * License:     GPL-2.0+
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Exit if accessed directly.
 }
 
-define( 'NGXCP_VERSION', '1.3.0' );
+define( 'NGXCP_VERSION', '1.3.1' );
 define( 'NGXCP_URL', plugin_dir_url( __FILE__ ) );
 
 // First: on a self-test trace request it has to wrap the session handler
@@ -645,17 +645,21 @@ add_action( 'delete_term', 'ngxcp_purge_on_delete_term', 10, 4 );
  * purge instead of several.
  *
  * @param string $reason Short label for the debug log.
+ * @return array|null Result of the purge request (success, message); null when
+ *                    this request had already purged everything.
  */
 function ngxcp_purge_everything( $reason = 'all' ) {
     if ( ngxcp_everything_purged() ) {
-        return;
+        return null;
     }
     ngxcp_everything_purged( true );
 
-    ngxcp_send_purge_request( ngxcp_purge_url( '/*' ), $reason, 'all' );
+    $result = ngxcp_send_purge_request( ngxcp_purge_url( '/*' ), $reason, 'all' );
 
     /** Fires after the whole cache has been purged. */
     do_action( 'ngxcp_purged_all' );
+
+    return $result;
 }
 
 /**

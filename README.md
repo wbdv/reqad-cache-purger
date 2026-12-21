@@ -326,7 +326,7 @@ in, and purges the cache when saved.
 | **Defer JavaScript** | External scripts get `defer`. Inline scripts after the first deferred one are deferred too (as `data:` URLs), so code that needs jQuery still runs after it. With Delay on, this applies to the scripts kept out of the delay. |
 | **Minify** | Pages load minified copies of the site's own CSS and JavaScript files, saved in `wp-content/cache/ngxcp/min/` under names that change with the file, so browsers can keep them for ever. Files that are minified already are left alone, and so are scripts that work out their own address (webpack bundles). JavaScript keeps its line breaks, so code relying on automatic semicolons still works. Relative `url()`s in CSS are made absolute. A *Do not minify* box takes parts of file names. |
 | **Unused CSS** | Each of the site's own stylesheets is cut down to the rules the page can use and put in the page in its place, so the page shows without waiting for CSS files. The full files then load in their original place after the page has loaded (the default), at the visitor's first interaction, or never. A rule is kept when every class, id, tag and attribute name its selector needs appears as a word in the page or in the page's own JavaScript files; fonts, `@import` and anything not understood are always kept. An *Always keep* box takes classes or their beginnings (`menu-open`, `slick-`), or CSS file names to keep whole. |
-| **Lazy load** | Images and iframes get `loading="lazy"`, so the browser loads them when the visitor scrolls near them; no script is added. WordPress does this for images in post content only; this covers the theme, widgets and page builders too. The first images of the page (3 by default: the logo and the main image) load at once, and a `loading="lazy"` on them is removed. *YouTube* gives each YouTube iframe a `srcdoc` with the video's image and a play button: the player (about 1 MB of scripts) loads only when clicked, and the iframe and the theme's styles for it stay as they are. Left alone: images another lazy loader handles (`data-src`, `data-lazy` and similar), `fetchpriority="high"`, `data-no-lazy`, `skip-lazy`, `no-lazy`, and YouTube players that play by themselves or that a script controls (`autoplay`, `enablejsapi`). A *Do not lazy load* box takes parts of the tag. |
+| **Lazy load** | Images and iframes get `loading="lazy"`, so the browser loads them when the visitor scrolls near them; no script is added. WordPress does this for images in post content only; this covers the theme, widgets and page builders too. The first images of the page (3 by default: the logo and the main image) load at once, and a `loading="lazy"` on them is removed. *YouTube* gives each YouTube iframe a `srcdoc` with the video's image and a play button: the player (about 1 MB of scripts) loads only when clicked, and the iframe and the theme's styles for it stay as they are. Left alone: images another lazy loader handles (`data-src`, `data-lazy` and similar), `fetchpriority="high"`, `data-no-lazy`, `skip-lazy`, `no-lazy`, and YouTube players that play by themselves (`autoplay=1` with `mute=1` or `allow="autoplay"`; without those the browser blocks the autoplay) or that a script controls (`enablejsapi`). A *Do not lazy load* box takes parts of the tag. |
 | **Google Fonts** | The Google Fonts CSS and woff2 files are downloaded by a background job into `wp-content/cache/ngxcp/fonts/`; once there, the cache is purged and pages link to the local copy. The preconnect / dns-prefetch hints to Google are dropped. |
 | **Remove** | The emoji script, the embed script, Dashicons for visitors (also when ThickBox asks for it) and jQuery Migrate. |
 
@@ -718,6 +718,14 @@ the original authors for the starting point.
 ---
 
 ## Changelog
+
+### 1.3.1
+
+* **Message after saving.** The settings page says when the save purged the
+  whole Nginx cache, or why the purge failed.
+* **YouTube with `autoplay=1`.** The click-to-play preview skipped every
+  autoplay video. Browsers block autoplay unless the video is muted or the
+  iframe has `allow="autoplay"`, so the others now get the preview too.
 
 ### 1.3.0
 
